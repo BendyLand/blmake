@@ -44,6 +44,7 @@ int main(int argc, char** argv)
     if (check_pre_build(L)) run_pre_build_script(L);
 
     // Construct and run compilation command
+#if OS_UNIX_LIKE_DEFINED
     fs::path path = get_config_value(L, "src_dir") + "/watcher";
     if (fs::is_directory(path)) {
         std::vector<std::string> commands = handle_incremental_command_construction(L);
@@ -56,23 +57,38 @@ int main(int argc, char** argv)
                 std::pair<int, std::string> err = OS::run_command(command);
                 if (check_error_passive(err.first, err.second)) return 1;
             }
-            std::cout << "Compiled successfully!\n" << std::endl;
+            std::string out_dir = get_lua_str(L, "out_dir");
+            std::string output = get_lua_str(L, "output");
+            if (fs::is_regular_file(fs::path(out_dir) / fs::path(output))) {
+                std::cout << "Compiled successfully!\n" << std::endl;
+            }
+            else {
+                std::cerr << "There was a problem linking the project." << std::endl;
+                exit(1);
+            }
         }
         else {
             std::cout << "No changes detected. Recompilation not necessary." << std::endl;
         }
     }
     else {
-    #if OS_UNIX_LIKE_DEFINED
         std::string command = handle_command_construction(L);
         std::cout << command << std::endl << std::endl;
         std::pair<int, std::string> err = OS::run_command(command);
-        std::cout << "Compiled successfully!\n" << std::endl;
-    #else
-        size_t err = Premake::handle_template_generation(L);
-        check_error_fatal((int)err, "Error handling command line arguments.");
-    #endif
+        std::string out_dir = get_lua_str(L, "out_dir");
+        std::string output = get_lua_str(L, "output");
+        if (fs::is_regular_file(fs::path(out_dir) / fs::path(output))) {
+            std::cout << "Compiled successfully!\n" << std::endl;
+        }
+        else {
+            std::cerr << "There was a problem compiling the project." << std::endl;
+            exit(1);
+        }
     }
+#else
+    size_t err = Premake::handle_template_generation(L);
+    check_error_fatal((int)err, "Error handling command line arguments.");
+#endif
     // Handle post-build scripts
     if (check_post_build(L)) run_post_build_script(L);
 
