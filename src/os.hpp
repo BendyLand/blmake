@@ -5,6 +5,8 @@
 #include <unistd.h>
 #include <string>
 #include <cstring>
+#include <filesystem>
+#include <cstdint>
 
 #if defined(_WIN32) || defined(_WIN64)
     #define OS_WINDOWS

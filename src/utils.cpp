@@ -228,168 +228,41 @@ bool ensure_executable(const char* scriptPath)
     #endif
 }
 
-std::string perform_pre_build_path_extraction(lua_State* L, const char* path)
+bool wildcard_match(const std::string& pattern, const std::string& text)
 {
-    std::string result = "";
-    lua_getglobal(L, path);
-    lua_getfield(L, -1, "hooks");
-    if (lua_istable(L, -1)) {
-        lua_pushnil(L);
-        while (lua_next(L, -2) != 0) {
-            // Check if the key is a string
-            if (lua_isstring(L, -2)) {
-                const char* key = lua_tostring(L, -2);
-                if (strcmp(key, "pre_build") == 0) {
-                    if (lua_isstring(L, -1)) {
-                        result = lua_tostring(L, -1);
-                    }
-                } 
-            }
-            lua_pop(L, 1); // Pop value, keep key for next iteration
+    size_t p = 0, t = 0;
+    size_t star_idx = std::string::npos, match_idx = 0;
+    while (t < text.size()) {
+        if (p < pattern.size() && (pattern[p] == '?' || pattern[p] == text[t])) {
+            ++p;
+            ++t;
+        }
+        else if (p < pattern.size() && pattern[p] == '*') {
+            star_idx = p++;
+            match_idx = t;
+        }
+        else if (star_idx != std::string::npos) {
+            p = star_idx + 1;
+            t = ++match_idx;
+        }
+        else {
+            return false;
         }
     }
-    lua_pop(L, 2);
-    return result;
+    while (p < pattern.size() && pattern[p] == '*') {
+        ++p;
+    }
+    return p == pattern.size();
 }
 
-std::string extract_pre_build_path(lua_State* L)
+std::string strip_prefix(const std::string& str, const std::string& prefix)
 {
-    std::string result = "";
-    if (check_table(L, "Full_build")) {
-        result = perform_pre_build_path_extraction(L, "Full_build");
+    if (!prefix.empty() && str.starts_with(prefix)) {
+        std::string out = str.substr(prefix.size());
+        trim(out, " ");
+        return out;
     }
-    else if (check_table(L, "Build")) {
-        result = perform_pre_build_path_extraction(L, "Build");
-    }
-    else if (check_table(L, "Simple_build")) {
-        result = perform_pre_build_path_extraction(L, "Simple_build");
-    }
-    else if (check_table(L, "Test_build")) {
-        result = perform_pre_build_path_extraction(L, "Test_build");
-    }
-    return result;
-}
-
-bool perform_pre_build_check(lua_State* L, const char* path)
-{
-    bool result = false;
-    lua_getglobal(L, path);
-    lua_getfield(L, -1, "hooks");
-    if (lua_istable(L, -1)) {
-        lua_pushnil(L);
-        while (lua_next(L, -2) != 0) {
-            // Check if the key is a string
-            if (lua_isstring(L, -2)) {
-                const char* key = lua_tostring(L, -2);
-                if (strcmp(key, "pre_build") == 0) {
-                    result = true;
-                } 
-            }
-            lua_pop(L, 1); // Pop value, keep key for next iteration
-        }
-    }
-    lua_pop(L, 2);
-    return result;
-}
-
-bool check_pre_build(lua_State* L)
-{
-    bool result = false;
-    if (check_table(L, "Full_build")) {
-        result = perform_pre_build_check(L, "Full_build");
-    }
-    else if (check_table(L, "Build")) {
-        result = perform_pre_build_check(L, "Build");
-    }
-    else if (check_table(L, "Simple_build")) {
-        result = perform_pre_build_check(L, "Simple_build");
-    }
-    else if (check_table(L, "Test_build")) {
-        result = perform_pre_build_check(L, "Test_build");
-    }
-    return result;
-}
-
-std::string perform_post_build_path_extraction(lua_State* L, const char* path)
-{
-    std::string result = "";
-    lua_getglobal(L, path);
-    lua_getfield(L, -1, "hooks");
-    if (lua_istable(L, -1)) {
-        lua_pushnil(L);
-        while (lua_next(L, -2) != 0) {
-            // Check if the key is a string
-            if (lua_isstring(L, -2)) {
-                const char* key = lua_tostring(L, -2);
-                if (strcmp(key, "post_build") == 0) {
-                    if (lua_isstring(L, -1)) {
-                        result += lua_tostring(L, -1);
-                    }
-                } 
-            }
-            lua_pop(L, 1); // Pop value, keep key for next iteration
-        }
-    }
-    lua_pop(L, 2);
-    return result;
-}
-
-std::string extract_post_build_path(lua_State* L)
-{
-    std::string result = "";
-    if (check_table(L, "Full_build")) {
-        result = perform_post_build_path_extraction(L, "Full_build");
-    }
-    else if (check_table(L, "Build")) {
-        result = perform_post_build_path_extraction(L, "Build");
-    }
-    else if (check_table(L, "Simple_build")) {
-        result = perform_post_build_path_extraction(L, "Simple_build");
-    }
-    else if (check_table(L, "Test_build")) {
-        result = perform_post_build_path_extraction(L, "Test_build");
-    }
-    return result;
-}
-
-bool perform_post_build_check(lua_State* L, const char* path)
-{
-    bool result = false;
-    lua_getglobal(L, path);
-    lua_getfield(L, -1, "hooks");
-    if (lua_istable(L, -1)) {
-        lua_pushnil(L);
-        while (lua_next(L, -2) != 0) {
-            // Check if the key is a string
-            if (lua_isstring(L, -2)) {
-                const char* key = lua_tostring(L, -2);
-                if (strcmp(key, "post_build") == 0) {
-                    result = true;
-                } 
-            }
-            lua_pop(L, 1); // Pop value, keep key for next iteration
-        }
-    }
-    lua_pop(L, 2);
-    return result;
-}
-
-bool check_post_build(lua_State* L)
-{
-    bool result = false;
-    if (check_table(L, "Full_build")) {
-        result = perform_post_build_check(L, "Full_build");
-    }
-    else if (check_table(L, "Build")) {
-        result = perform_post_build_check(L, "Build");
-    }
-    else if (check_table(L, "Simple_build")) {
-        result = perform_post_build_check(L, "Simple_build");
-    }
-    else if (check_table(L, "Test_build")) {
-        result = perform_post_build_check(L, "Test_build");
-    }
-    return result;
+    return str;
 }
 
 size_t copy_template_file(const std::string& templateFilePath, const std::string& newFilePath)
@@ -559,7 +432,10 @@ void sanitize(std::string& original)
 {
     std::string sanitized;
     for (char c : original) {
-        if (isalnum(c) || c == '.' || c == '/' || c == '-' || c == '_' || c == '+' || c == ' ' || c == '=') {
+        if (isalnum(static_cast<unsigned char>(c)) ||
+            c == '.' || c == '/' || c == '\\' || c == '-' || c == '_' ||
+            c == '+' || c == ' ' || c == '=' || c == ',' || c == ':' ||
+            c == '*' || c == '?' || c == '~') {
             sanitized += c;
         }
     }
