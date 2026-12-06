@@ -1,81 +1,317 @@
 #include "gen.hpp"
-#include "templates/blmake/full_build_template.h"
-#include "templates/blmake/build_template.h"
-#include "templates/blmake/simple_build_template.h"
-#include "templates/blmake/tiny_build_template.h"
-#include "templates/blmake/test_build_template.h"
-#include "templates/premake/full_build_premake.h"
-#include "templates/premake/build_premake.h"
-#include "templates/premake/simple_build_premake.h"
-#include "templates/premake/tiny_build_premake.h"
-#include "templates/premake/test_build_premake.h"
-#include "templates/cmake/full_build_cmake.h"
-#include "templates/cmake/simple_build_cmake.h"
-#include "templates/cmake/tiny_build_cmake.h"
 #if defined(OS_MACOS)
 #include "watcher_config_macos.hpp"
 #elif defined(OS_LINUX)
 #include "watcher_config_linux.hpp"
 #endif
 
+namespace fs = std::filesystem;
+
 namespace {
 
-enum class ConfigComplexity { Tiny, Simple, Full };
+struct DetectedDefaults {
+    std::string project_name;
+    std::string compiler;
+    std::string std_ver;
+    std::string src_dir;
+    std::string out_dir;
+    std::vector<std::string> files;
+    std::vector<std::string> include_dirs;
+};
 
-ConfigComplexity classify_config(const BuildConfig& cfg)
+bool is_cpp_source_ext(const std::string& filename)
 {
-    bool has_full_features =
-        !cfg.defines.empty() || !cfg.warnings.empty() || !cfg.flags.empty() ||
-        !cfg.optimization.empty() || !cfg.profiling.empty() || !cfg.lto.empty() ||
-        !cfg.framework_paths.empty() || !cfg.frameworks.empty() ||
-        !cfg.linker_flags.empty() || !cfg.build_type.empty();
-    if (has_full_features) return ConfigComplexity::Full;
-
-    bool has_simple_features =
-        !cfg.std_ver.empty() || !cfg.include_dirs.empty() ||
-        !cfg.lib_dirs.empty() || !cfg.libs.empty() ||
-        !cfg.out_dir.empty() || !cfg.pre_build.empty() ||
-        !cfg.post_build.empty() || cfg.debugging;
-    if (has_simple_features) return ConfigComplexity::Simple;
-
-    return ConfigComplexity::Tiny;
+    return ends_with_any(filename, {".cpp", ".cc", ".cxx", ".c++", ".C"});
 }
 
-std::string prefixed_list(const std::vector<std::string>& items, const std::string& prefix)
+bool is_c_source_ext(const std::string& filename)
 {
-    std::vector<std::string> out;
-    out.reserve(items.size());
-    for (const std::string& item : items) {
-        if (!item.empty()) out.push_back(prefix + item);
+    return filename.ends_with(".c");
+}
+
+std::vector<std::string> scan_dir_sources(const fs::path& dir)
+{
+    std::vector<std::string> found;
+    if (!fs::exists(dir) || !fs::is_directory(dir)) return found;
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        if (!entry.is_regular_file()) continue;
+        std::string name = entry.path().filename().string();
+        if (is_cpp_source_ext(name) || is_c_source_ext(name)) {
+            found.push_back(name);
+        }
     }
-    return join(out, " ");
+    std::sort(found.begin(), found.end());
+    return found;
 }
 
-std::string premake_language(const BuildConfig& cfg)
+std::string sanitize_identifier(const std::string& raw)
 {
-    return cfg.is_cpp() ? "C++" : "C";
+    std::string out;
+    for (char c : raw) {
+        if (isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-') {
+            out += c;
+        }
+        else if (c == ' ' || c == '.') {
+            out += '_';
+        }
+    }
+    return out.empty() ? "app" : out;
+}
+
+DetectedDefaults detect_project_defaults()
+{
+    DetectedDefaults d;
+    std::error_code ec;
+    fs::path cwd = fs::current_path(ec);
+    d.project_name = ec ? "app" : sanitize_identifier(cwd.filename().string());
+
+    std::vector<std::string> src_sources = scan_dir_sources("src");
+    std::vector<std::string> root_sources = scan_dir_sources(".");
+
+    std::vector<std::string> active_sources;
+    if (!src_sources.empty() || (fs::is_directory("src") && root_sources.empty())) {
+        d.src_dir = "src";
+        active_sources = src_sources;
+    }
+    else {
+        d.src_dir = "";
+        active_sources = root_sources;
+    }
+
+    bool has_cpp = false;
+    bool has_c = false;
+    for (const std::string& f : active_sources) {
+        if (is_cpp_source_ext(f)) has_cpp = true;
+        else if (is_c_source_ext(f)) has_c = true;
+    }
+    bool use_cpp = has_cpp || !has_c;
+
+#if defined(OS_MACOS)
+    d.compiler = use_cpp ? "clang++" : "clang";
+#else
+    d.compiler = use_cpp ? "g++" : "gcc";
+#endif
+    d.std_ver = use_cpp ? "c++20" : "c17";
+
+    if (active_sources.size() >= 1 && active_sources.size() <= 5) {
+        d.files = active_sources;
+    }
+    else if (active_sources.size() > 5) {
+        if (has_cpp) d.files.push_back("*.cpp");
+        if (has_c) d.files.push_back("*.c");
+    }
+
+    if (fs::is_directory("include")) {
+        d.include_dirs.push_back("include");
+    }
+    if (fs::is_directory("build")) {
+        d.out_dir = "build";
+    }
+
+    return d;
+}
+
+std::string format_lua_list(const std::vector<std::string>& items)
+{
+    if (items.empty()) return "{}";
+    std::vector<std::string> quoted;
+    quoted.reserve(items.size());
+    for (const std::string& item : items) {
+        quoted.push_back("\"" + item + "\"");
+    }
+    return "{" + join(quoted, ", ") + "}";
+}
+
+size_t find_inline_lua_comment(const std::string& line)
+{
+    size_t first_non_space = line.find_first_not_of(" \t");
+    if (first_non_space == std::string::npos) return std::string::npos;
+    if (line.substr(first_non_space, 2) == "--") return std::string::npos;
+
+    bool in_double = false;
+    bool in_single = false;
+    for (size_t i = first_non_space; i + 1 < line.size(); ++i) {
+        char c = line[i];
+        if (c == '"' && !in_single && (i == 0 || line[i - 1] != '\\')) {
+            in_double = !in_double;
+        }
+        else if (c == '\'' && !in_double && (i == 0 || line[i - 1] != '\\')) {
+            in_single = !in_single;
+        }
+        else if (!in_double && !in_single && c == '-' && line[i + 1] == '-') {
+            return i;
+        }
+    }
+    return std::string::npos;
+}
+
+std::string cmake_path_expr(const std::string& path)
+{
+    if (path.empty()) return "\"${CMAKE_CURRENT_SOURCE_DIR}\"";
+    if (fs::path(path).is_absolute()) {
+        return "\"" + path + "\"";
+    }
+    return "\"${CMAKE_CURRENT_SOURCE_DIR}/" + path + "\"";
+}
+
+std::string cmake_hook_command(const std::string& script_path)
+{
+    std::string full_path = fs::path(script_path).is_absolute()
+        ? ("\"" + script_path + "\"")
+        : ("\"${CMAKE_CURRENT_SOURCE_DIR}/" + script_path + "\"");
+    if (script_path.ends_with(".sh")) return "bash " + full_path;
+    if (script_path.ends_with(".py")) return "python3 " + full_path;
+    if (script_path.ends_with(".rb")) return "ruby " + full_path;
+    if (script_path.ends_with(".lua")) return "lua " + full_path;
+    if (script_path.ends_with(".ps1")) return "pwsh -File " + full_path;
+    return full_path;
+}
+
+std::string json_escape(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+        case '\\': out += "\\\\"; break;
+        case '"':  out += "\\\""; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:   out += c; break;
+        }
+    }
+    return out;
 }
 
 } // namespace
 
 namespace Cmake
 {
-    std::string get_cmake_contents(const BuildConfig& cfg)
-    {
-        ConfigComplexity tier = classify_config(cfg);
-        if (tier == ConfigComplexity::Tiny) {
-            return std::string(reinterpret_cast<const char*>(tiny_build_cmake_txt), tiny_build_cmake_txt_len);
-        }
-        if (tier == ConfigComplexity::Simple) {
-            return std::string(reinterpret_cast<const char*>(simple_build_cmake_txt), simple_build_cmake_txt_len);
-        }
-        return std::string(reinterpret_cast<const char*>(full_build_cmake_txt), full_build_cmake_txt_len);
-    }
-
     std::string generate_cmake_build(const BuildConfig& cfg)
     {
-        std::string contents = get_cmake_contents(cfg);
-        return populate_cmake_template(cfg, contents);
+        std::ostringstream out;
+        bool cpp = cfg.is_cpp();
+        std::string lang = cpp ? "CXX" : "C";
+        std::string proj_name = cfg.project_name();
+        std::string target = cfg.output.empty() ? proj_name : cfg.output;
+
+        out << "# CMakeLists.txt generated by blmake\n\n";
+        out << "cmake_minimum_required(VERSION 3.14)\n\n";
+        out << "project(" << proj_name
+            << " VERSION " << cfg.project_version()
+            << " LANGUAGES " << lang << ")\n\n";
+        out << "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n";
+
+        std::string std_num = cfg.cmake_standard();
+        if (!std_num.empty()) {
+            bool is_gnu = to_lower(cfg.std_ver).starts_with("gnu");
+            out << "set(CMAKE_" << lang << "_STANDARD " << std_num << ")\n";
+            out << "set(CMAKE_" << lang << "_STANDARD_REQUIRED ON)\n";
+            out << "set(CMAKE_" << lang << "_EXTENSIONS " << (is_gnu ? "ON" : "OFF") << ")\n";
+        }
+
+        if (!cfg.build_type.empty()) {
+            out << "\nif(NOT CMAKE_BUILD_TYPE)\n";
+            out << "    set(CMAKE_BUILD_TYPE " << cfg.build_type << ")\n";
+            out << "endif()\n";
+        }
+
+        if (!cfg.out_dir.empty()) {
+            out << "\nset(CMAKE_RUNTIME_OUTPUT_DIRECTORY " << cmake_path_expr(cfg.out_dir) << ")\n";
+        }
+
+        out << "\nadd_executable(" << target;
+        std::vector<std::string> sources = cfg.source_paths();
+        if (!sources.empty()) {
+            out << "\n";
+            for (const std::string& src : sources) {
+                out << "    " << src << "\n";
+            }
+        }
+        out << ")\n";
+
+        if (!cfg.include_dirs.empty()) {
+            out << "\ntarget_include_directories(" << target << " PRIVATE\n";
+            for (const std::string& inc : cfg.include_dirs) {
+                out << "    " << cmake_path_expr(inc) << "\n";
+            }
+            out << ")\n";
+        }
+
+        if (!cfg.defines.empty()) {
+            out << "\ntarget_compile_definitions(" << target << " PRIVATE\n";
+            for (const std::string& def : cfg.defines) {
+                out << "    " << def << "\n";
+            }
+            out << ")\n";
+        }
+
+        std::vector<std::string> compile_opts;
+        for (const std::string& w : cfg.warnings) compile_opts.push_back("-W" + w);
+        for (const std::string& f : cfg.flags) compile_opts.push_back(f);
+        if (!cfg.optimization.empty()) compile_opts.push_back(cfg.optimization);
+        if (!cfg.profiling.empty()) compile_opts.push_back(cfg.profiling);
+        if (!cfg.lto.empty()) compile_opts.push_back(cfg.lto);
+        if (cfg.debugging) compile_opts.push_back("-g");
+        for (const std::string& fp : cfg.framework_paths) compile_opts.push_back("-F" + fp);
+
+        if (!compile_opts.empty()) {
+            out << "\ntarget_compile_options(" << target << " PRIVATE\n";
+            for (const std::string& opt : compile_opts) {
+                out << "    " << opt << "\n";
+            }
+            out << ")\n";
+        }
+
+        if (!cfg.lib_dirs.empty()) {
+            out << "\ntarget_link_directories(" << target << " PRIVATE\n";
+            for (const std::string& dir : cfg.lib_dirs) {
+                out << "    " << cmake_path_expr(dir) << "\n";
+            }
+            out << ")\n";
+        }
+
+        if (!cfg.libs.empty() || !cfg.frameworks.empty()) {
+            out << "\ntarget_link_libraries(" << target << " PRIVATE\n";
+            for (const std::string& lib : cfg.libs) {
+                out << "    " << lib << "\n";
+            }
+            for (const std::string& fw : cfg.frameworks) {
+                out << "    \"-framework " << fw << "\"\n";
+            }
+            out << ")\n";
+        }
+
+        std::vector<std::string> link_opts;
+        if (!cfg.lto.empty()) link_opts.push_back(cfg.lto);
+        if (!cfg.profiling.empty()) link_opts.push_back(cfg.profiling);
+        for (const std::string& lf : cfg.linker_flags) link_opts.push_back(lf);
+        for (const std::string& fp : cfg.framework_paths) link_opts.push_back("-F" + fp);
+
+        if (!link_opts.empty()) {
+            out << "\ntarget_link_options(" << target << " PRIVATE\n";
+            for (const std::string& opt : link_opts) {
+                out << "    " << opt << "\n";
+            }
+            out << ")\n";
+        }
+
+        if (!cfg.pre_build.empty()) {
+            out << "\nadd_custom_command(TARGET " << target << " PRE_BUILD\n";
+            out << "    COMMAND ${CMAKE_COMMAND} -E echo \"Running pre-build script...\"\n";
+            out << "    COMMAND " << cmake_hook_command(cfg.pre_build) << "\n";
+            out << ")\n";
+        }
+
+        if (!cfg.post_build.empty()) {
+            out << "\nadd_custom_command(TARGET " << target << " POST_BUILD\n";
+            out << "    COMMAND ${CMAKE_COMMAND} -E echo \"Running post-build script...\"\n";
+            out << "    COMMAND " << cmake_hook_command(cfg.post_build) << "\n";
+            out << ")\n";
+        }
+
+        return out.str();
     }
 
     size_t handle_template_generation(const BuildConfig& cfg)
@@ -85,247 +321,425 @@ namespace Cmake
         if (err == 0) std::cout << "CMakeLists.txt generated successfully!" << std::endl;
         return err;
     }
+};
 
-    std::string populate_cmake_template(const BuildConfig& cfg, const std::string& contents)
+namespace Premake
+{
+    std::string generate_premake_build(const BuildConfig& cfg)
     {
-        ConfigComplexity tier = classify_config(cfg);
-        if (tier == ConfigComplexity::Tiny) {
-            return populate_tiny_build_cmake_template(cfg, contents);
+        std::ostringstream out;
+        bool cpp = cfg.is_cpp();
+        std::string proj_name = cfg.project_name();
+        std::string target_dir = cfg.out_dir.empty() ? "." : cfg.out_dir;
+        std::string obj_dir = cfg.out_dir.empty() ? "obj" : (cfg.out_dir + "/obj");
+
+        out << "-- premake5.lua generated by blmake\n\n";
+        out << "workspace \"" << proj_name << "\"\n";
+        out << "    configurations { \"Debug\", \"Release\" }\n";
+        if (!cfg.out_dir.empty()) {
+            out << "    location \"" << cfg.out_dir << "\"\n";
         }
-        if (tier == ConfigComplexity::Simple) {
-            return populate_simple_build_cmake_template(cfg, contents);
+
+        out << "\nproject \"" << proj_name << "\"\n";
+        out << "    kind \"ConsoleApp\"\n";
+        out << "    language \"" << (cpp ? "C++" : "C") << "\"\n";
+        if (!cfg.output.empty() && cfg.output != proj_name) {
+            out << "    targetname \"" << cfg.output << "\"\n";
         }
-        return populate_full_build_cmake_template(cfg, contents);
-    }
+        out << "    targetdir \"" << target_dir << "\"\n";
+        out << "    objdir \"" << obj_dir << "\"\n";
 
-    void insert_into_quotes(std::vector<std::string>*& vec, const std::string& field, const std::string& value)
-    {
-        size_t idx = find(*vec, field);
-        if (idx == SIZE_T_MAX) return;
-        size_t dq_idx = (*vec)[idx].find("\"");
-        if (dq_idx == std::string::npos || (*vec)[idx][dq_idx+1] != '"') return;
-        std::string new_line = (*vec)[idx].insert(dq_idx+1, value);
-        (*vec)[idx] = new_line;
-    }
-
-    void insert_after_leading_paren(std::vector<std::string>*& vec, const std::string& field, const std::string& value)
-    {
-        size_t idx = find(*vec, field);
-        if (idx == SIZE_T_MAX) return;
-        size_t p_idx = (*vec)[idx].find("(");
-        if (p_idx == std::string::npos || isalnum((*vec)[idx][p_idx+1])) return;
-        std::string new_line = (*vec)[idx].insert(p_idx+1, value);
-        (*vec)[idx] = new_line;
-    }
-
-    void insert_into_middle_of_parens(std::vector<std::string>*& vec, const std::string& field, const std::string& value)
-    {
-        size_t idx = search(*vec, field);
-        if (idx == SIZE_T_MAX) return;
-        size_t s_idx = (*vec)[idx].find("  ");
-        if (s_idx == std::string::npos) return;
-        std::string new_line = (*vec)[idx].insert(s_idx+1, value);
-        (*vec)[idx] = new_line;
-    }
-
-    void insert_before_trailing_paren(std::vector<std::string>*& vec, const std::string& field, const std::string& value)
-    {
-        size_t idx = find(*vec, field);
-        if (idx == SIZE_T_MAX) return;
-        size_t p_idx = (*vec)[idx].find(")");
-        if (p_idx == std::string::npos || (p_idx + 1 < (*vec)[idx].size() && isalnum((*vec)[idx][p_idx+1]))) return;
-        std::string new_line = (*vec)[idx].insert(p_idx, value);
-        remove_space_after_slash(new_line);
-        if (new_line.find("//") != std::string::npos) {
-            new_line.erase(new_line.find("//"), 1);
+        std::string dialect = cfg.premake_dialect();
+        if (!dialect.empty()) {
+            out << "    " << (cpp ? "cppdialect" : "cdialect") << " \"" << dialect << "\"\n";
         }
-        (*vec)[idx] = new_line;
+
+        out << "\n    files " << format_lua_list(cfg.source_paths()) << "\n";
+
+        if (!cfg.include_dirs.empty()) {
+            out << "    includedirs " << format_lua_list(cfg.include_dirs) << "\n";
+        }
+        if (!cfg.defines.empty()) {
+            out << "    defines " << format_lua_list(cfg.defines) << "\n";
+        }
+        if (!cfg.lib_dirs.empty()) {
+            out << "    libdirs " << format_lua_list(cfg.lib_dirs) << "\n";
+        }
+
+        std::vector<std::string> all_links = cfg.libs;
+        for (const std::string& fw : cfg.frameworks) {
+            all_links.push_back(fw + ".framework");
+        }
+        if (!all_links.empty()) {
+            out << "    links " << format_lua_list(all_links) << "\n";
+        }
+
+        std::vector<std::string> build_opts;
+        for (const std::string& w : cfg.warnings) build_opts.push_back("-W" + w);
+        for (const std::string& f : cfg.flags) build_opts.push_back(f);
+        if (!cfg.profiling.empty()) build_opts.push_back(cfg.profiling);
+        for (const std::string& fp : cfg.framework_paths) build_opts.push_back("-F" + fp);
+        if (!build_opts.empty()) {
+            out << "    buildoptions " << format_lua_list(build_opts) << "\n";
+        }
+
+        std::vector<std::string> link_opts = cfg.linker_flags;
+        for (const std::string& fp : cfg.framework_paths) link_opts.push_back("-F" + fp);
+        if (!link_opts.empty()) {
+            out << "    linkoptions " << format_lua_list(link_opts) << "\n";
+        }
+
+        if (!cfg.pre_build.empty()) {
+            out << "    prebuildcommands " << format_lua_list({cfg.pre_build}) << "\n";
+        }
+        if (!cfg.post_build.empty()) {
+            out << "    postbuildcommands " << format_lua_list({cfg.post_build}) << "\n";
+        }
+
+        out << "\n    filter \"configurations:Debug\"\n";
+        out << "        defines { \"DEBUG\" }\n";
+        out << "        symbols \"On\"\n";
+        out << "        optimize \"Off\"\n";
+
+        out << "\n    filter \"configurations:Release\"\n";
+        out << "        defines { \"NDEBUG\" }\n";
+        out << "        symbols \"Off\"\n";
+        out << "        optimize \"Full\"\n";
+        if (!cfg.lto.empty()) {
+            out << "        flags { \"LinkTimeOptimization\" }\n";
+        }
+
+        return out.str();
     }
 
-    void insert_after_slash(std::vector<std::string>*& vec, const std::string& field, const std::string& value)
+    size_t handle_template_generation(const BuildConfig& cfg)
     {
-        size_t base = search(*vec, field);
-        if (base == SIZE_T_MAX || base + 2 >= vec->size()) return;
-        size_t idx = base + 2;
-        rtrim((*vec)[idx], " ");
-        if (!(*vec)[idx].ends_with("/")) return;
-        (*vec)[idx] += value;
+        std::string contents = generate_premake_build(cfg);
+        size_t err = write_string_to_file("./premake5.lua", contents);
+        if (err == 0) std::cout << "premake5.lua generated successfully!" << std::endl;
+        return err;
+    }
+};
+
+namespace CompileCommands
+{
+    std::string generate_compile_commands(const BuildConfig& cfg)
+    {
+        std::error_code ec;
+        std::string directory = fs::current_path(ec).generic_string();
+        std::vector<std::string> sources = cfg.source_paths();
+        std::string base_cmd = cfg.compiler + cfg.compile_flags();
+
+        std::ostringstream out;
+        out << "[\n";
+        for (size_t i = 0; i < sources.size(); ++i) {
+            const std::string& src = sources[i];
+            std::string obj = src.substr(0, src.find_last_of('.')) + ".o";
+            std::string cmd = base_cmd + " -c " + src + " -o " + obj;
+
+            out << "  {\n";
+            out << "    \"directory\": \"" << json_escape(directory) << "\",\n";
+            out << "    \"command\": \"" << json_escape(cmd) << "\",\n";
+            out << "    \"file\": \"" << json_escape(src) << "\"\n";
+            out << "  }" << (i + 1 < sources.size() ? "," : "") << "\n";
+        }
+        out << "]\n";
+        return out.str();
     }
 
-    void insert_into_multiline_parens(std::vector<std::string>*& vec, const std::string& field, std::string& value)
+    size_t handle_generation(const BuildConfig& cfg)
     {
-        size_t idx = find(*vec, field);
-        if (idx == SIZE_T_MAX) return;
-        while (idx < vec->size() && !(*vec)[idx].empty()) idx++;
-        if (idx >= vec->size()) return;
-        add_all_leading_tabs(value);
-        (*vec)[idx] = value;
+        std::string contents = generate_compile_commands(cfg);
+        size_t err = write_string_to_file("./compile_commands.json", contents);
+        if (err == 0) std::cout << "compile_commands.json generated successfully!" << std::endl;
+        return err;
+    }
+};
+
+namespace Blmake
+{
+    std::string align_lua_comments(const std::string& content)
+    {
+        std::string copy = content;
+        std::vector<std::string> lines = split(copy, "\n");
+        std::vector<size_t> code_widths(lines.size(), std::string::npos);
+        std::vector<std::string> code_parts(lines.size());
+        std::vector<std::string> comment_parts(lines.size());
+
+        for (size_t i = 0; i < lines.size(); ++i) {
+            size_t pos = find_inline_lua_comment(lines[i]);
+            if (pos != std::string::npos) {
+                std::string left = lines[i].substr(0, pos);
+                rtrim(left, " \t");
+                code_parts[i] = left;
+                comment_parts[i] = lines[i].substr(pos);
+                code_widths[i] = left.size();
+            }
+        }
+
+        size_t i = 0;
+        while (i < lines.size()) {
+            if (code_widths[i] == std::string::npos) {
+                ++i;
+                continue;
+            }
+            size_t start = i;
+            size_t max_w = 0;
+            while (i < lines.size() && code_widths[i] != std::string::npos) {
+                if (code_widths[i] > max_w) max_w = code_widths[i];
+                ++i;
+            }
+            for (size_t j = start; j < i; ++j) {
+                size_t pad = (max_w - code_widths[j]) + 2;
+                lines[j] = code_parts[j] + std::string(pad, ' ') + comment_parts[j];
+            }
+        }
+
+        std::string result = join(lines, "\n");
+        if (!result.ends_with("\n")) result += "\n";
+        return result;
     }
 
-    std::string populate_full_build_cmake_template(const BuildConfig& cfg, const std::string& contents)
+    size_t align_config_file(const std::string& path)
     {
-        std::string result = contents;
-        std::vector<std::string> temp_vec = split(result, "\n");
-        std::vector<std::string>* lines = &temp_vec;
-
-        std::string compilation_flags =
-            prefixed_list(cfg.warnings, "-W") + " " +
-            prefixed_list(cfg.defines, "-D") + " " +
-            cfg.profiling + " " +
-            cfg.optimization + " " +
-            cfg.lto + " " +
-            join(cfg.flags, " ");
-        compilation_flags = remove_extra_spaces(compilation_flags);
-        trim(compilation_flags, " ");
-
-        std::string files = join(cfg.source_paths(), "\n");
-        std::string target_name = cfg.output.empty() ? cfg.project_name() : cfg.output;
-        std::unordered_map<std::string, std::string> str_keywords = {
-            {"CMAKE_CXX_COMPILER", cfg.compiler},
-            {"COMPILATION_FLAGS", compilation_flags},
-            {"CMAKE_PREFIX_PATH", join(cfg.framework_paths, ";")},
-        };
-
-        std::string all_deps = join(cfg.libs, " ") + " " + join(cfg.frameworks, " ");
-        trim(all_deps, " ");
-        all_deps = replace_all(all_deps, " ", "\n");
-
-        std::unordered_map<std::string, std::string> mline_paren_keywords = {
-            {"set(SOURCE_FILES", files},
-            {"target_link_libraries(", all_deps},
-        };
-        std::unordered_map<std::string, std::string> leading_paren_keywords = {
-            {"project(", cfg.project_name()},
-            {"add_executable(", target_name},
-            {"target_compile_options(", target_name},
-            {"target_link_libraries(", target_name},
-        };
-        std::string dialect = cfg.cmake_standard();
-        std::unordered_map<std::string, std::string> trailing_paren_keywords = {
-            {"CMAKE_CXX_STANDARD", dialect},
-            {"CMAKE_CXX_STANDARD_REQUIRED", dialect.empty() ? "OFF" : "ON"},
-            {"set(CMAKE_BUILD_TYPE", cfg.build_type.empty() ? "Debug" : cfg.build_type},
-            {"include_directories(", join(cfg.include_dirs, " ")},
-            {"CMAKE_RUNTIME_OUTPUT_DIRECTORY ", cfg.out_dir},
-            {"link_directories(", join(cfg.lib_dirs, " ")},
-        };
-        std::unordered_map<std::string, std::string> trailing_slash_keywords = {
-            {"PRE_BUILD", cfg.pre_build},
-            {"POST_BUILD", cfg.post_build},
-        };
-        std::unordered_map<std::string, std::string> middle_of_parens_keywords = {
-            {"PRE_BUILD", target_name},
-            {"POST_BUILD", target_name},
-        };
-
-        for (auto& [k, v] : str_keywords) insert_into_quotes(lines, k, v);
-        for (auto& [k, v] : mline_paren_keywords) insert_into_multiline_parens(lines, k, v);
-        for (auto& [k, v] : leading_paren_keywords) insert_after_leading_paren(lines, k, v);
-        for (auto& [k, v] : trailing_paren_keywords) insert_before_trailing_paren(lines, k, v);
-        for (auto& [k, v] : trailing_slash_keywords) insert_after_slash(lines, k, v);
-        for (auto& [k, v] : middle_of_parens_keywords) insert_into_middle_of_parens(lines, k, v);
-
-        return join(*lines, "\n");
+        if (!fs::exists(path)) {
+            std::cerr << "Config file not found: " << path << std::endl;
+            return 1;
+        }
+        std::string original = read_file(path);
+        std::string aligned = align_lua_comments(original);
+        size_t err = write_string_to_file(path, aligned);
+        if (err == 0) std::cout << "'" << path << "' comments aligned successfully!" << std::endl;
+        return err;
     }
 
-    std::string populate_tiny_build_cmake_template(const BuildConfig& cfg, const std::string& contents)
+    std::string generate_config_contents(const std::string& tier)
     {
-        std::string result = contents;
-        std::vector<std::string> temp_vec = split(result, "\n");
-        std::vector<std::string>* lines = &temp_vec;
-        std::string files = join(cfg.source_paths(), "\n");
-        std::string target_name = cfg.output.empty() ? cfg.project_name() : cfg.output;
-        std::unordered_map<std::string, std::string> mline_paren_keywords = {
-            {"SOURCE_FILES", files},
-        };
-        std::unordered_map<std::string, std::string> leading_paren_keywords = {
-            {"project(", cfg.project_name()},
-            {"add_executable(", target_name},
-        };
-        for (auto& [k, v] : mline_paren_keywords) insert_into_multiline_parens(lines, k, v);
-        for (auto& [k, v] : leading_paren_keywords) insert_after_leading_paren(lines, k, v);
-        return join(*lines, "\n");
+        DetectedDefaults d = detect_project_defaults();
+        std::ostringstream out;
+
+        if (tier == "tiny") {
+            out << "-- Minimal config generated by blmake!\n";
+            out << "-- Add any extra Build fields as your project grows.\n\n";
+            out << "Build = {\n";
+            out << "    compiler = \"" << d.compiler << "\", -- e.g., \"g++\", \"clang++\", \"gcc\"\n";
+            if (!d.src_dir.empty()) {
+                out << "    src_dir = \"" << d.src_dir << "\", -- source directory\n";
+            }
+            out << "    files = " << format_lua_list(d.files) << ", -- e.g., {\"main.cpp\"} or {\"*.cpp\"}\n";
+            out << "    output = \"" << d.project_name << "\", -- output binary name\n";
+            out << "}\n";
+            return align_lua_comments(out.str());
+        }
+
+        if (tier == "simple") {
+            out << "-- Simple config generated by blmake!\n";
+            out << "-- Any field can be omitted or left empty if unused.\n\n";
+            out << "Build = {\n";
+            out << "    compiler = \"" << d.compiler << "\", -- e.g., \"g++\", \"clang++\", \"gcc\"\n";
+            out << "    std = \"" << d.std_ver << "\", -- language standard, e.g., \"c++20\", \"c17\"\n";
+            if (!d.src_dir.empty()) {
+                out << "    src_dir = \"" << d.src_dir << "\", -- source directory\n";
+            }
+            out << "    files = " << format_lua_list(d.files) << ", -- source files or globs, e.g., {\"*.cpp\"}\n";
+            out << "    include_dirs = " << format_lua_list(d.include_dirs) << ", -- include paths (-I)\n";
+            out << "    lib_dirs = {}, -- library search paths (-L)\n";
+            out << "    libs = {}, -- libraries to link (-l), e.g., {\"m\", \"pthread\"}\n";
+            out << "    warnings = {\"all\", \"extra\"}, -- compiler warnings (-W)\n";
+            out << "    debugging = false, -- true adds \"-g\"\n";
+            out << "    output = \"" << d.project_name << "\", -- output binary name\n";
+            out << "    hooks = {}, -- e.g., {pre_build = \"scripts/pre_build.sh\"}\n";
+            out << "}\n";
+            return align_lua_comments(out.str());
+        }
+
+        if (tier == "build") {
+            out << "-- Standard config generated by blmake!\n";
+            out << "-- Any field can be omitted or left empty if unused.\n\n";
+            out << "Build = {\n";
+            out << "    compiler = \"" << d.compiler << "\", -- e.g., \"g++\", \"clang++\"\n";
+            out << "    std = \"" << d.std_ver << "\", -- language standard, e.g., \"c++20\", \"c17\"\n";
+            out << "    src_dir = \"" << d.src_dir << "\", -- source directory, e.g., \"src\"\n";
+            out << "    out_dir = \"" << d.out_dir << "\", -- output directory, e.g., \"build\"\n";
+            out << "    files = " << format_lua_list(d.files) << ", -- source files or globs, e.g., {\"*.cpp\"}\n";
+            out << "    exclude = {}, -- files to exclude from globs, e.g., {\"test.cpp\"}\n";
+            out << "    include_dirs = " << format_lua_list(d.include_dirs) << ", -- include paths (-I)\n";
+            out << "    defines = {}, -- preprocessor macros (-D), e.g., {\"DEBUG\"}\n";
+            out << "    lib_dirs = {}, -- library search paths (-L)\n";
+            out << "    libs = {}, -- libraries to link (-l), e.g., {\"m\", \"pthread\"}\n";
+            out << "    warnings = {\"all\", \"extra\"}, -- compiler warnings (-W)\n";
+            out << "    flags = {}, -- extra compiler flags, e.g., {\"-fno-exceptions\"}\n";
+            out << "    optimization = \"\", -- optimization level, e.g., \"-O2\", \"-Os\"\n";
+            out << "    debugging = false, -- true adds \"-g\"\n";
+            out << "    build_type = \"\", -- \"Debug\" or \"Release\"\n";
+            out << "    output = \"" << d.project_name << "\", -- output binary name\n";
+            out << "    hooks = {}, -- e.g., {pre_build = \"scripts/pre_build.sh\"}\n";
+            out << "}\n\n";
+            out << "-- Customize behavior below!\n";
+            out << "--[[\n";
+            out << "if Build.build_type == \"Debug\" then\n";
+            out << "    Build.optimization = \"-O0\"\n";
+            out << "    Build.debugging = true\n";
+            out << "end\n";
+            out << "]]\n";
+            return align_lua_comments(out.str());
+        }
+
+        if (tier == "test") {
+            out << "-- Test/debug config generated by blmake!\n";
+            out << "-- Any field can be omitted or left empty if unused.\n\n";
+            out << "Build = {\n";
+            out << "    compiler = \"" << d.compiler << "\", -- e.g., \"g++\", \"clang++\"\n";
+            out << "    std = \"" << d.std_ver << "\", -- language standard, e.g., \"c++20\"\n";
+            out << "    src_dir = \"" << d.src_dir << "\", -- source directory, e.g., \"src\"\n";
+            out << "    out_dir = \"" << d.out_dir << "\", -- output directory, e.g., \"build\"\n";
+            out << "    files = " << format_lua_list(d.files) << ", -- source files or globs, e.g., {\"*.cpp\"}\n";
+            out << "    exclude = {}, -- files to exclude, e.g., {\"main.cpp\"}\n";
+            out << "    include_dirs = " << format_lua_list(d.include_dirs) << ", -- include paths (-I)\n";
+            out << "    defines = {\"DEBUG\"}, -- preprocessor macros (-D)\n";
+            out << "    lib_dirs = {}, -- library search paths (-L)\n";
+            out << "    libs = {}, -- libraries to link (-l), e.g., {\"m\", \"pthread\"}\n";
+            out << "    warnings = {\"all\", \"extra\"}, -- compiler warnings (-W)\n";
+            out << "    flags = {}, -- extra compiler flags, e.g., {\"-fsanitize=address\"}\n";
+            out << "    profiling = \"\", -- profiling options, e.g., \"-pg\"\n";
+            out << "    optimization = \"-O0\", -- optimization level\n";
+            out << "    debugging = true, -- true adds \"-g\"\n";
+            out << "    output = \"test_runner\", -- output binary name\n";
+            out << "    hooks = {}, -- e.g., {post_build = \"scripts/run_tests.sh\"}\n";
+            out << "}\n";
+            return align_lua_comments(out.str());
+        }
+
+        // Default: "full"
+        out << "-- Full config generated by blmake!\n";
+        out << "-- Any field can be omitted or left empty if unused.\n\n";
+        out << "Build = {\n";
+        out << "    compiler = \"" << d.compiler << "\", -- e.g., \"g++\", \"clang++\", \"gcc\", \"clang\"\n";
+        out << "    std = \"" << d.std_ver << "\", -- language standard, e.g., \"c++20\", \"c17\"\n";
+        out << "    src_dir = \"" << d.src_dir << "\", -- source directory, e.g., \"src\"\n";
+        out << "    out_dir = \"" << d.out_dir << "\", -- output directory, e.g., \"build\"\n";
+        out << "    output = \"" << d.project_name << "\", -- output binary name\n\n";
+        out << "    files = " << format_lua_list(d.files) << ", -- source files or globs, e.g., {\"*.cpp\"}\n";
+        out << "    exclude = {}, -- files to exclude from globs, e.g., {\"test.cpp\"}\n";
+        out << "    include_dirs = " << format_lua_list(d.include_dirs) << ", -- include paths (-I)\n";
+        out << "    defines = {}, -- preprocessor defines (-D), e.g., {\"DEBUG\"}\n\n";
+        out << "    lib_dirs = {}, -- library search paths (-L)\n";
+        out << "    libs = {}, -- libraries to link (-l), e.g., {\"m\", \"pthread\"}\n";
+        out << "    linker_flags = {}, -- raw linker flags, e.g., {\"-Wl,-rpath,.\"}\n";
+        out << "    framework_paths = {}, -- macOS framework search paths (-F)\n";
+        out << "    frameworks = {}, -- macOS frameworks (-framework)\n\n";
+        out << "    warnings = {\"all\", \"extra\"}, -- compiler warnings (-W)\n";
+        out << "    flags = {}, -- extra compiler flags, e.g., {\"-fno-exceptions\"}\n";
+        out << "    optimization = \"\", -- optimization level, e.g., \"-O2\", \"-Os\"\n";
+        out << "    debugging = false, -- true adds \"-g\"\n";
+        out << "    lto = false, -- true (or \"-flto\") enables link-time optimization\n";
+        out << "    profiling = \"\", -- profiling options, e.g., \"-pg\"\n";
+        out << "    build_type = \"\", -- \"Debug\" or \"Release\"\n\n";
+        out << "    env_vars = {}, -- environment variables, e.g., {CC = \"gcc\", CXX = \"g++\"}\n";
+        out << "    hooks = {}, -- e.g., {pre_build = \"scripts/pre.sh\", post_build = \"scripts/post.sh\"}\n";
+        out << "    project_metadata = { -- optional metadata used by CMake/Premake generators\n";
+        out << "        name = \"" << d.project_name << "\",\n";
+        out << "        version = \"0.1.0\",\n";
+        out << "        author = \"\",\n";
+        out << "    },\n";
+        out << "}\n\n";
+        out << "-- Customize behavior below!\n";
+        out << "--[[\n";
+        out << "if Build.build_type == \"Debug\" then\n";
+        out << "    Build.optimization = \"-O0\"\n";
+        out << "    Build.debugging = true\n";
+        out << "end\n";
+        out << "]]\n";
+        return align_lua_comments(out.str());
     }
 
-    std::string populate_simple_build_cmake_template(const BuildConfig& cfg, const std::string& contents)
+    size_t write_config(const std::string& tier, bool force)
     {
-        std::string result = contents;
-        std::vector<std::string> temp_vec = split(result, "\n");
-        std::vector<std::string>* lines = &temp_vec;
-        std::string files = join(cfg.source_paths(), "\n");
-        std::string target_name = cfg.output.empty() ? cfg.project_name() : cfg.output;
-        std::unordered_map<std::string, std::string> str_keywords = {
-            {"CMAKE_CXX_COMPILER", cfg.compiler},
-        };
-        std::unordered_map<std::string, std::string> mline_paren_keywords = {
-            {"SOURCE_FILES", files},
-        };
-        std::unordered_map<std::string, std::string> leading_paren_keywords = {
-            {"project(", cfg.project_name()},
-            {"add_executable(", target_name},
-            {"target_link_libraries(", target_name},
-        };
-        std::string dialect = cfg.cmake_standard();
-        std::unordered_map<std::string, std::string> trailing_paren_keywords = {
-            {"CMAKE_CXX_STANDARD", dialect},
-            {"CMAKE_CXX_STANDARD_REQUIRED", dialect.empty() ? "OFF" : "ON"},
-            {"include_directories(", join(cfg.include_dirs, " ")},
-            {"CMAKE_RUNTIME_OUTPUT_DIRECTORY ", cfg.out_dir},
-            {"target_link_libraries(", join(cfg.libs, " ")},
-            {"link_directories(", join(cfg.lib_dirs, " ")},
-        };
-        std::unordered_map<std::string, std::string> trailing_slash_keywords = {
-            {"PRE_BUILD", cfg.pre_build},
-            {"POST_BUILD", cfg.post_build},
-        };
-        std::unordered_map<std::string, std::string> middle_of_parens_keywords = {
-            {"PRE_BUILD", target_name},
-            {"POST_BUILD", target_name},
-        };
-        for (auto& [k, v] : str_keywords) insert_into_quotes(lines, k, v);
-        for (auto& [k, v] : mline_paren_keywords) insert_into_multiline_parens(lines, k, v);
-        for (auto& [k, v] : leading_paren_keywords) insert_after_leading_paren(lines, k, v);
-        for (auto& [k, v] : trailing_paren_keywords) insert_before_trailing_paren(lines, k, v);
-        for (auto& [k, v] : trailing_slash_keywords) insert_after_slash(lines, k, v);
-        for (auto& [k, v] : middle_of_parens_keywords) insert_into_middle_of_parens(lines, k, v);
-        return join(*lines, "\n");
+        if (fs::exists("./blmake.lua") && !force) {
+            std::cerr << "blmake.lua already exists. Pass --force (-f) to overwrite." << std::endl;
+            return 1;
+        }
+        std::cout << "Generating " << tier << " config in blmake.lua..." << std::endl;
+        std::string contents = generate_config_contents(tier);
+        size_t err = write_string_to_file("./blmake.lua", contents);
+        if (err == 0) std::cout << "blmake.lua generated successfully!" << std::endl;
+        return err;
+    }
+
+    size_t handle_template_generation(int argc, char** argv)
+    {
+        bool force = false;
+        std::string tier = "full";
+        bool tier_set = false;
+
+        for (int i = 2; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "-f" || arg == "--force") {
+                force = true;
+            }
+            else if (!tier_set) {
+                tier = to_lower(arg);
+                tier_set = true;
+            }
+        }
+
+        if (tier == "premake" || tier == "cmake" ||
+            tier == "compile_commands" || tier == "compdb") {
+            return 2; // Requires loading blmake.lua first
+        }
+
+        if (tier != "full" && tier != "build" && tier != "simple" &&
+            tier != "tiny" && tier != "test") {
+            std::cerr << "Unknown template type '" << tier
+                      << "'. Expected: full, build, simple, tiny, test, cmake, premake, or compile_commands."
+                      << std::endl;
+            return 1;
+        }
+
+        return write_config(tier, force);
     }
 };
 
 size_t check_for_gen_arg(int argc, char** argv)
 {
-    if (argc > 1 && std::string(argv[1]) == "gen") {
-        return Blmake::handle_template_generation(argc, argv);
+    if (argc > 1) {
+        std::string cmd = argv[1];
+        if (cmd == "gen") {
+            return Blmake::handle_template_generation(argc, argv);
+        }
+        if (cmd == "align") {
+            std::string target = (argc > 2) ? argv[2] : "./blmake.lua";
+            return Blmake::align_config_file(target);
+        }
     }
     return 2;
 }
 
 size_t handle_cl_args(int argc, char** argv, const BuildConfig& cfg)
 {
-    std::string cmd = argv[1];
+    std::string cmd = to_lower(argv[1]);
     if (cmd == "help" || cmd == "-h" || cmd == "--help") {
         print_help_menu();
         return 0;
     }
     else if (cmd == "align") {
-        //todo: write function below
-        // align_config_comments();
-        return 0;
+        std::string target = (argc > 2) ? argv[2] : "./blmake.lua";
+        return Blmake::align_config_file(target);
     }
     else if (cmd == "watch") {
-        if (argc > 2 && std::string(argv[2]) == "clean") {
+        if (argc > 2 && to_lower(argv[2]) == "clean") {
             clean_prev_json(cfg);
             return 0;
         }
         return Watcher::generate_watcher_structure(cfg);
     }
     else if (cmd == "gen" && argc > 2) {
-        std::string sub = to_lower(argv[2]);
-        if (sub == "premake") {
-            return Premake::handle_template_generation(cfg);
-        }
-        else if (sub == "cmake") {
-            return Cmake::handle_template_generation(cfg);
+        for (int i = 2; i < argc; ++i) {
+            std::string sub = to_lower(argv[i]);
+            if (sub == "-f" || sub == "--force") continue;
+            if (sub == "premake") return Premake::handle_template_generation(cfg);
+            if (sub == "cmake") return Cmake::handle_template_generation(cfg);
+            if (sub == "compile_commands" || sub == "compdb") return CompileCommands::handle_generation(cfg);
         }
     }
     else if (cmd == "premake") {
@@ -334,244 +748,12 @@ size_t handle_cl_args(int argc, char** argv, const BuildConfig& cfg)
     else if (cmd == "cmake") {
         return Cmake::handle_template_generation(cfg);
     }
+    else if (cmd == "compile_commands" || cmd == "compdb") {
+        return CompileCommands::handle_generation(cfg);
+    }
+    std::cerr << "Unknown command '" << argv[1] << "'. Run 'blmake help' for usage." << std::endl;
     return 1;
 }
-
-namespace Premake
-{
-    std::string generate_premake_build(const BuildConfig& cfg)
-    {
-        std::string contents = get_premake_contents(cfg);
-        return populate_premake_template(cfg, contents);
-    }
-
-    std::string get_premake_contents(const BuildConfig& cfg)
-    {
-        ConfigComplexity tier = classify_config(cfg);
-        if (tier == ConfigComplexity::Tiny) {
-            return std::string(reinterpret_cast<const char*>(tiny_build_premake_txt), tiny_build_premake_txt_len);
-        }
-        if (tier == ConfigComplexity::Simple) {
-            return std::string(reinterpret_cast<const char*>(simple_build_premake_txt), simple_build_premake_txt_len);
-        }
-        return std::string(reinterpret_cast<const char*>(full_build_premake_txt), full_build_premake_txt_len);
-    }
-
-    size_t handle_template_generation(const BuildConfig& cfg)
-    {
-        std::string contents = generate_premake_build(cfg);
-        size_t err = write_string_to_file("./premake5.lua", contents);
-        if (err == 0) std::cout << "Premake file generated successfully!" << std::endl;
-        return err;
-    }
-
-    void insert_field_str(std::vector<std::string>*& vec, const std::string& field, std::string& value)
-    {
-        size_t idx = find(*vec, field);
-        if (idx == SIZE_T_MAX) return;
-        size_t dq_idx = (*vec)[idx].find("\"");
-        if (dq_idx == std::string::npos || (*vec)[idx][dq_idx+1] != '"') return;
-        std::string new_line = (*vec)[idx].insert(dq_idx+1, value);
-        (*vec)[idx] = new_line;
-    }
-
-    void insert_field_tbl(std::vector<std::string>*& vec, const std::string& field, std::string& value)
-    {
-        if (value.empty()) return;
-        size_t idx = find(*vec, field);
-        if (idx == SIZE_T_MAX) return;
-        size_t b_idx = (*vec)[idx].find("{}");
-        if (b_idx == std::string::npos) return;
-        value = add_quotes_and_commas(value);
-        std::string new_line = (*vec)[idx].insert(b_idx+1, value + " ");
-        b_idx = (*vec)[idx].find("{");
-        new_line = new_line.insert(b_idx+1, " ");
-        (*vec)[idx] = new_line;
-    }
-
-    std::string populate_full_build_premake_template(const BuildConfig& cfg, const std::string& contents)
-    {
-        std::string result = contents;
-        std::vector<std::string> temp_vec = split(result, "\n");
-        std::vector<std::string>* lines = &temp_vec;
-
-        std::string proj = cfg.project_name();
-        std::string out_dir = cfg.out_dir.empty() ? "./" : cfg.out_dir;
-        std::unordered_map<std::string, std::string> str_keywords = {
-            {"workspace", proj},
-            {"location", out_dir},
-            {"project", proj},
-            {"language", premake_language(cfg)},
-            {"targetdir", out_dir},
-            {"objdir", cfg.out_dir.empty() ? "./obj" : (cfg.out_dir + "/obj")},
-            {"cppdialect", cfg.premake_dialect()},
-        };
-
-        std::string options =
-            prefixed_list(cfg.warnings, "-W") + " " +
-            cfg.lto + " " +
-            cfg.profiling + " " +
-            join(cfg.flags, " ");
-        options = remove_extra_spaces(options);
-        trim(options, " ");
-
-        std::unordered_map<std::string, std::string> tbl_keywords = {
-            {"files", join(cfg.source_paths(), " ")},
-            {"includedirs", join(cfg.include_dirs, " ")},
-            {"defines", join(cfg.defines, " ")},
-            {"buildoptions", options},
-            {"libdirs", join(cfg.lib_dirs, " ")},
-            {"links", join(cfg.libs, " ")},
-            {"prebuildcommands", cfg.pre_build},
-            {"postbuildcommands", cfg.post_build},
-        };
-        for (auto& [k, v] : str_keywords) insert_field_str(lines, k, v);
-        for (auto& [k, v] : tbl_keywords) insert_field_tbl(lines, k, v);
-        return join(*lines, "\n");
-    }
-
-    std::string populate_simple_build_premake_template(const BuildConfig& cfg, const std::string& contents)
-    {
-        std::string result = contents;
-        std::vector<std::string> temp_vec = split(result, "\n");
-        std::vector<std::string>* lines = &temp_vec;
-
-        std::string proj = cfg.project_name();
-        std::string out_dir = cfg.out_dir.empty() ? "./" : cfg.out_dir;
-        std::unordered_map<std::string, std::string> str_keywords = {
-            {"workspace", proj},
-            {"location", out_dir},
-            {"project", proj},
-            {"language", premake_language(cfg)},
-            {"targetdir", out_dir},
-            {"objdir", cfg.out_dir.empty() ? "./obj" : (cfg.out_dir + "/obj")},
-        };
-        std::unordered_map<std::string, std::string> tbl_keywords = {
-            {"files", join(cfg.source_paths(), " ")},
-            {"includedirs", join(cfg.include_dirs, " ")},
-        };
-        for (auto& [k, v] : str_keywords) insert_field_str(lines, k, v);
-        for (auto& [k, v] : tbl_keywords) insert_field_tbl(lines, k, v);
-        return join(*lines, "\n");
-    }
-
-    std::string populate_tiny_build_premake_template(const BuildConfig& cfg, const std::string& contents)
-    {
-        std::string result = contents;
-        std::vector<std::string> temp_vec = split(result, "\n");
-        std::vector<std::string>* lines = &temp_vec;
-
-        std::string proj = cfg.project_name();
-        std::unordered_map<std::string, std::string> str_keywords = {
-            {"workspace", proj},
-            {"location", "./"},
-            {"project", proj},
-            {"language", premake_language(cfg)},
-            {"targetdir", "./"},
-            {"objdir", "./obj"},
-        };
-        std::unordered_map<std::string, std::string> tbl_keywords = {
-            {"files", join(cfg.source_paths(), " ")},
-        };
-        for (auto& [k, v] : str_keywords) insert_field_str(lines, k, v);
-        for (auto& [k, v] : tbl_keywords) insert_field_tbl(lines, k, v);
-        return join(*lines, "\n");
-    }
-
-    std::string populate_premake_template(const BuildConfig& cfg, const std::string& contents)
-    {
-        ConfigComplexity tier = classify_config(cfg);
-        if (tier == ConfigComplexity::Tiny) {
-            return populate_tiny_build_premake_template(cfg, contents);
-        }
-        if (tier == ConfigComplexity::Simple) {
-            return populate_simple_build_premake_template(cfg, contents);
-        }
-        return populate_full_build_premake_template(cfg, contents);
-    }
-};
-
-namespace Blmake
-{
-    size_t generate_full_build()
-    {
-        std::string contents(reinterpret_cast<const char*>(full_build_template_txt), full_build_template_txt_len);
-        size_t err = write_string_to_file("./blmake.lua", contents);
-        if (err == 0) std::cout << "Config file generated successfully!" << std::endl;
-        return err;
-    }
-
-    size_t generate_build()
-    {
-        std::string contents(reinterpret_cast<const char*>(build_template_txt), build_template_txt_len);
-        size_t err = write_string_to_file("./blmake.lua", contents);
-        if (err == 0) std::cout << "Config file generated successfully!" << std::endl;
-        return err;
-    }
-
-    size_t generate_simple_build()
-    {
-        std::string contents(reinterpret_cast<const char*>(simple_build_template_txt), simple_build_template_txt_len);
-        size_t err = write_string_to_file("./blmake.lua", contents);
-        if (err == 0) std::cout << "Config file generated successfully!" << std::endl;
-        return err;
-    }
-
-    size_t generate_tiny_build()
-    {
-        std::string contents(reinterpret_cast<const char*>(tiny_build_template_txt), tiny_build_template_txt_len);
-        size_t err = write_string_to_file("./blmake.lua", contents);
-        if (err == 0) std::cout << "Config file generated successfully!" << std::endl;
-        return err;
-    }
-
-    size_t generate_test_build()
-    {
-        std::string contents(reinterpret_cast<const char*>(test_build_template_txt), test_build_template_txt_len);
-        size_t err = write_string_to_file("./blmake.lua", contents);
-        if (err == 0) std::cout << "Config file generated successfully!" << std::endl;
-        return err;
-    }
-
-    size_t handle_template_generation(int argc, char** argv)
-    {
-        if (argc > 2) {
-            std::string check = to_lower(argv[2]);
-            if (check == "full") {
-                std::cout << "Generating full config in blmake.lua..." << std::endl;
-                if (generate_full_build()) exit(1);
-            }
-            else if (check == "build") {
-                std::cout << "Generating standard build config in blmake.lua..." << std::endl;
-                if (generate_build()) exit(1);
-            }
-            else if (check == "simple") {
-                std::cout << "Generating simple config in blmake.lua..." << std::endl;
-                if (generate_simple_build()) exit(1);
-            }
-            else if (check == "tiny") {
-                std::cout << "Generating tiny config in blmake.lua..." << std::endl;
-                if (generate_tiny_build()) exit(1);
-            }
-            else if (check == "test") {
-                std::cout << "Generating test config in blmake.lua..." << std::endl;
-                if (generate_test_build()) exit(1);
-            }
-            else if (check == "premake" || check == "cmake") {
-                return 2;
-            }
-            else {
-                std::cerr << "Unknown template type '" << argv[2] << "'." << std::endl;
-                return 1;
-            }
-        }
-        else {
-            std::cout << "Generating full config in blmake.lua..." << std::endl;
-            if (generate_full_build()) exit(1);
-        }
-        return 0;
-    }
-};
 
 namespace Watcher
 {
@@ -579,7 +761,7 @@ namespace Watcher
     {
         std::string prev_json = reinterpret_cast<const char*>(watcher_prev_json);
         std::string watch_dir = cfg.watcher_dir();
-        std::filesystem::create_directories(watch_dir);
+        fs::create_directories(watch_dir);
     #if OS_UNIX_LIKE_DEFINED
         size_t err1 = write_binary_data_to_file(watch_dir + "/watcher", watcher_watcher, watcher_watcher_len);
         ensure_executable((watch_dir + "/watcher").c_str());

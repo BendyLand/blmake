@@ -3,8 +3,7 @@
 #include "os.hpp"
 #include "gen.hpp"
 
-// To compile on Linux/WSL:
-// g++ -std=c++20 -I/usr/include/lua5.3 src/main.cpp src/utils.cpp src/build.cpp src/os.cpp src/gen.cpp -llua5.3 -o blmake
+// Build with `make` (or self-host with `./blmake` once built)
 
 #if OS_UNIX_LIKE_DEFINED
 namespace fs = std::filesystem;
@@ -24,7 +23,6 @@ int main(int argc, char** argv)
         case 0:
             return 0;
         case 1:
-            std::cerr << "Error generating template." << std::endl;
             return 1;
         // cases 2+ fall through to config-dependent commands
         }

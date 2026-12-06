@@ -50,6 +50,7 @@ struct BuildConfig {
     std::string project_name() const;
     std::string project_version() const;
     std::string std_flag() const;
+    std::string compile_flags() const;
     std::string cmake_standard() const;
     std::string premake_dialect() const;
     std::vector<std::string> source_paths() const;

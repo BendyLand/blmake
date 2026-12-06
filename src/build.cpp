@@ -208,26 +208,26 @@ void append_prefixed_flags(std::string& cmd,
     }
 }
 
-std::string build_compile_flags(const BuildConfig& cfg)
-{
-    std::string flags;
-    std::string std_f = cfg.std_flag();
-    if (!std_f.empty()) flags += " " + std_f;
-    append_prefixed_flags(flags, cfg.defines, "-D");
-    for (const std::string& f : cfg.flags) {
-        if (!f.empty()) flags += " " + f;
-    }
-    if (!cfg.optimization.empty()) flags += " " + cfg.optimization;
-    if (!cfg.profiling.empty()) flags += " " + cfg.profiling;
-    if (!cfg.lto.empty()) flags += " " + cfg.lto;
-    append_prefixed_flags(flags, cfg.warnings, "-W");
-    if (cfg.debugging) flags += " -g";
-    append_prefixed_flags(flags, cfg.include_dirs, "-I");
-    append_prefixed_flags(flags, cfg.framework_paths, "-F");
-    return flags;
-}
-
 } // namespace
+
+std::string BuildConfig::compile_flags() const
+{
+    std::string out;
+    std::string std_f = std_flag();
+    if (!std_f.empty()) out += " " + std_f;
+    append_prefixed_flags(out, defines, "-D");
+    for (const std::string& f : flags) {
+        if (!f.empty()) out += " " + f;
+    }
+    if (!optimization.empty()) out += " " + optimization;
+    if (!profiling.empty()) out += " " + profiling;
+    if (!lto.empty()) out += " " + lto;
+    append_prefixed_flags(out, warnings, "-W");
+    if (debugging) out += " -g";
+    append_prefixed_flags(out, include_dirs, "-I");
+    append_prefixed_flags(out, framework_paths, "-F");
+    return out;
+}
 
 bool BuildConfig::is_cpp() const
 {
@@ -490,7 +490,7 @@ std::string construct_build_command(const BuildConfig& cfg)
     validate_compiler_or_exit(cfg.compiler);
 
     std::string cmd = cfg.compiler;
-    cmd += build_compile_flags(cfg);
+    cmd += cfg.compile_flags();
 
     for (const std::string& src : cfg.source_paths()) {
         cmd += " " + src;
@@ -529,7 +529,7 @@ std::vector<std::string> construct_incremental_build_commands(const BuildConfig&
     std::vector<std::string> changed_files = filter_file_list(split(filtered, " "));
     if (changed_files.empty()) return result;
 
-    std::string compile_prefix = cfg.compiler + build_compile_flags(cfg) + " -c ";
+    std::string compile_prefix = cfg.compiler + cfg.compile_flags() + " -c ";
     for (const std::string& file : changed_files) {
         std::string obj = file.substr(0, file.find_last_of('.')) + ".o";
         result.push_back(compile_prefix + file + " -o " + obj);

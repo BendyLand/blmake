@@ -22,14 +22,15 @@ Here is a quick overview of all three tools:
  - `blmake` (this project):
      - The largest of the build tools.
      - Use for projects that would normally warrant the usage of something like Make.
-     - Rather than defining its own custom syntax, `blmake` will expect a Lua file called "blmake.lua".
-     - There are commands to generate this config file. 
-       - The command to generate a config file is `blmake gen <option>`.
-       - The options are: `full`, `build`, `simple`, `tiny`, and `test`. Leaving the option blank will default to `full`. 
-     - After generating the blmake config file and filling it in, you can use this information to generate a roughly equivalent Premake or CMake file!
-       - The commands to generate a Premake config file are `blmake gen premake` or `blmake premake`.
-       - The commands to generate a CMake config file are `blmake gen cmake` or `blmake cmake`.
-       - Note: this tool cannot do anything but generate the Premake file. You will still need to have Premake5 installed to use the resulting file. This is the default behavior for compilation on Windows machines, since running a compiler directly isn't as straightforward as on Unix-like machines.
+     - Rather than defining its own custom syntax, `blmake` expects a Lua file called `blmake.lua` defining a `Build` table.
+     - There are commands to generate this config file with auto-detected project defaults (`src/`, `include/`, compiler, language standard, and source files):
+       - Run `blmake gen [option]` (`--force` / `-f` to overwrite an existing `blmake.lua`).
+       - The preset options are: `full` (default), `build`, `simple`, `tiny`, and `test`. All presets share the same unified `Build` schema so you can add fields freely as your project grows.
+       - Run `blmake align` to neatly align inline `--` comments in `blmake.lua`.
+     - After generating `blmake.lua`, you can export build/IDE configs directly from it:
+       - Premake5: `blmake gen premake` or `blmake premake` (generates `premake5.lua`).
+       - CMake: `blmake gen cmake` or `blmake cmake` (generates `CMakeLists.txt`).
+       - Clangd / LSP: `blmake gen compile_commands` or `blmake compdb` (generates `compile_commands.json`).
      - There are commands to generate a file watcher for your project using a blmake.lua config file.
        - The command to generate the watcher directory is `blmake watch`.
        - The build tool will automatically run incremental builds if it detects the presence of a watcher directory.
