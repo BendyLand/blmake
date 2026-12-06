@@ -37,10 +37,7 @@ bool ensure_executable(const char* scriptPath);
 bool validate_script_ext(std::string& path);
 
 std::string read_file(std::string path);
-std::string filter_files(std::string files, std::string check);
-std::vector<std::string> filter_file_list(const std::vector<std::string>& vec);
 size_t write_string_to_file(const std::string& destFilePath, const std::string& contents);
-size_t write_binary_data_to_file(const std::string& destFilePath, const unsigned char contents[], size_t size);
 
 void check_error_fatal(int err, std::string message);
 int check_error_passive(int err, std::string message);

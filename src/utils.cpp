@@ -73,20 +73,6 @@ void check_error_fatal(int err, std::string message)
     }
 }
 
-std::string filter_files(std::string files, std::string check)
-{
-    std::vector<std::string> originals = split(files, " ");
-    std::vector<std::string> check_files = split(check, "\n");
-    std::vector<std::string> result;
-    result.reserve(originals.size());
-    for (const std::string& original : originals) {
-        for (const std::string& changed : check_files) {
-            if (original == changed) result.emplace_back(original);
-        }
-    }
-    return join(result, " ");
-}
-
 std::string read_file(std::string path)
 {
     std::ifstream t(path);
@@ -165,18 +151,6 @@ size_t write_string_to_file(const std::string& destFilePath, const std::string& 
         return 1;
     }
     newFile << contents;
-    newFile.close();
-    return 0;
-}
-
-size_t write_binary_data_to_file(const std::string& destFilePath, const unsigned char contents[], size_t size)
-{
-    std::ofstream newFile(destFilePath, std::ios::binary);
-    if (!newFile.is_open()) {
-        std::cerr << "Error creating file: " << destFilePath << std::endl;
-        return 1;
-    }
-    newFile.write(reinterpret_cast<const char*>(contents), static_cast<std::streamsize>(size));
     newFile.close();
     return 0;
 }
@@ -304,29 +278,19 @@ void print_help_menu()
     std::cout << "\n"
         << "Welcome to the blmake help menu!\n\n"
         << "Usage:\n"
-        << "  blmake                             Build project using blmake.lua\n"
+        << "  blmake [build]                     Build project using blmake.lua\n"
+        << "  blmake rebuild (-B)                Force a full clean recompile\n"
+        << "  blmake run [-- args...]            Build and run the output executable\n"
+        << "  blmake clean                       Remove built binary and cached object files\n"
         << "  blmake gen [type] [-f|--force]     Generate blmake.lua with auto-detected defaults\n"
         << "                                     Types: full (default), build, simple, tiny, test\n"
         << "  blmake [gen] cmake                 Generate CMakeLists.txt from blmake.lua\n"
         << "  blmake [gen] premake               Generate premake5.lua from blmake.lua\n"
         << "  blmake [gen] compile_commands      Generate compile_commands.json (alias: compdb)\n"
         << "  blmake align [file]                Align inline comments in blmake.lua\n"
-        << "  blmake watch                       Generate incremental build watcher\n"
-        << "  blmake watch clean                 Reset watcher state (prev.json)\n"
+        << "  blmake watch                       Enable incremental builds (.blmake/)\n"
+        << "  blmake watch clean                 Reset incremental build cache\n"
+        << "  blmake watch off                   Disable incremental builds and remove .blmake/\n"
         << "  blmake help (-h, --help)           Show this help menu\n"
         << std::endl;
-}
-
-std::vector<std::string> filter_file_list(const std::vector<std::string>& vec)
-{
-    std::vector<std::string> result;
-    for (const std::string& entry : vec) {
-        for (char c : entry) {
-            if (!isspace(static_cast<unsigned char>(c))) {
-                result.emplace_back(entry);
-                break;
-            }
-        }
-    }
-    return result;
 }

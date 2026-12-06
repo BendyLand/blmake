@@ -1,9 +1,4 @@
 #include "gen.hpp"
-#if defined(OS_MACOS)
-#include "watcher_config_macos.hpp"
-#elif defined(OS_LINUX)
-#include "watcher_config_linux.hpp"
-#endif
 
 namespace fs = std::filesystem;
 
@@ -434,7 +429,7 @@ namespace CompileCommands
         out << "[\n";
         for (size_t i = 0; i < sources.size(); ++i) {
             const std::string& src = sources[i];
-            std::string obj = src.substr(0, src.find_last_of('.')) + ".o";
+            std::string obj = cfg.object_path_for(src);
             std::string cmd = base_cmd + " -c " + src + " -o " + obj;
 
             out << "  {\n";
@@ -722,16 +717,46 @@ size_t handle_cl_args(int argc, char** argv, const BuildConfig& cfg)
         print_help_menu();
         return 0;
     }
+    else if (cmd == "build") {
+        bool force = (argc > 2 && (std::string(argv[2]) == "-B" || std::string(argv[2]) == "--rebuild"));
+        return static_cast<size_t>(execute_build(cfg, force));
+    }
+    else if (cmd == "rebuild" || cmd == "-b" || cmd == "--rebuild") {
+        return static_cast<size_t>(execute_build(cfg, true));
+    }
+    else if (cmd == "run") {
+        int rc = execute_build(cfg, false);
+        if (rc != 0) return static_cast<size_t>(rc);
+        std::vector<std::string> run_args;
+        int start_idx = 2;
+        if (argc > 2 && std::string(argv[2]) == "--") {
+            start_idx = 3;
+        }
+        for (int i = start_idx; i < argc; ++i) {
+            run_args.emplace_back(argv[i]);
+        }
+        return static_cast<size_t>(run_built_project(cfg, run_args));
+    }
+    else if (cmd == "clean") {
+        return static_cast<size_t>(clean_project(cfg));
+    }
     else if (cmd == "align") {
         std::string target = (argc > 2) ? argv[2] : "./blmake.lua";
         return Blmake::align_config_file(target);
     }
     else if (cmd == "watch") {
-        if (argc > 2 && to_lower(argv[2]) == "clean") {
-            clean_prev_json(cfg);
-            return 0;
+        if (argc > 2) {
+            std::string sub = to_lower(argv[2]);
+            if (sub == "clean") {
+                clean_watcher_cache(cfg);
+                std::cout << "Incremental build cache cleaned!" << std::endl;
+                return 0;
+            }
+            if (sub == "off" || sub == "disable") {
+                return Watcher::disable_watcher(cfg);
+            }
         }
-        return Watcher::generate_watcher_structure(cfg);
+        return Watcher::enable_watcher(cfg);
     }
     else if (cmd == "gen" && argc > 2) {
         for (int i = 2; i < argc; ++i) {
@@ -757,21 +782,29 @@ size_t handle_cl_args(int argc, char** argv, const BuildConfig& cfg)
 
 namespace Watcher
 {
-    size_t generate_watcher_structure(const BuildConfig& cfg)
+    size_t enable_watcher(const BuildConfig& cfg)
     {
-        std::string prev_json = reinterpret_cast<const char*>(watcher_prev_json);
-        std::string watch_dir = cfg.watcher_dir();
-        fs::create_directories(watch_dir);
-    #if OS_UNIX_LIKE_DEFINED
-        size_t err1 = write_binary_data_to_file(watch_dir + "/watcher", watcher_watcher, watcher_watcher_len);
-        ensure_executable((watch_dir + "/watcher").c_str());
-    #else
-        size_t err1 = 0; //! temporary until Windows implementation works
-    #endif
-        size_t err2 = write_string_to_file(watch_dir + "/prev.json", prev_json);
-        size_t err3 = write_string_to_file(watch_dir + "/recompile_list.txt", "");
-        size_t any_err = err1 | err2 | err3;
-        if (any_err == 0) std::cout << "Watcher structure generated successfully!" << std::endl;
-        return any_err;
+        std::error_code ec;
+        fs::path state_dir = cfg.watcher_dir();
+        fs::create_directories(state_dir / "obj", ec);
+        if (ec) {
+            std::cerr << "Failed to create incremental build directory: " << ec.message() << std::endl;
+            return 1;
+        }
+        std::cout << "Incremental builds enabled (" << state_dir.string() << "/)." << std::endl;
+        return 0;
+    }
+
+    size_t disable_watcher(const BuildConfig& cfg)
+    {
+        std::error_code ec;
+        fs::path state_dir = cfg.watcher_dir();
+        fs::remove_all(state_dir, ec);
+        if (ec) {
+            std::cerr << "Failed to remove incremental build directory: " << ec.message() << std::endl;
+            return 1;
+        }
+        std::cout << "Incremental builds disabled (" << state_dir.string() << "/ removed)." << std::endl;
+        return 0;
     }
 };

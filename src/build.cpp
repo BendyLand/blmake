@@ -1,4 +1,5 @@
 #include "build.hpp"
+#include <iomanip>
 
 namespace fs = std::filesystem;
 
@@ -126,7 +127,7 @@ std::vector<std::string> expand_files(const std::vector<std::string>& raw_files,
                  it != fs::recursive_directory_iterator(); ++it) {
                 std::string name = it->path().filename().string();
                 if (it->is_directory()) {
-                    if (name.starts_with(".") || name == "watcher" || name == "build" || name == "obj") {
+                    if (name.starts_with(".") || name == "build" || name == "obj") {
                         it.disable_recursion_pending();
                     }
                     continue;
@@ -171,6 +172,11 @@ bool has_cpp_extension(const std::string& path)
     return ends_with_any(path, {".cpp", ".cc", ".cxx", ".c++", ".C", ".hpp", ".hh", ".hxx"});
 }
 
+bool is_header_extension(const std::string& path)
+{
+    return ends_with_any(path, {".h", ".hpp", ".hh", ".hxx", ".inl"});
+}
+
 void run_hook_script(const std::string& label, std::string script_path)
 {
     if (script_path.empty()) return;
@@ -208,26 +214,213 @@ void append_prefixed_flags(std::string& cmd,
     }
 }
 
-} // namespace
-
-std::string BuildConfig::compile_flags() const
+// 64-bit FNV-1a hashing for fast, zero-dependency incremental build tracking
+uint64_t fnv1a_update(uint64_t hash, const char* data, size_t len)
 {
-    std::string out;
-    std::string std_f = std_flag();
-    if (!std_f.empty()) out += " " + std_f;
-    append_prefixed_flags(out, defines, "-D");
-    for (const std::string& f : flags) {
-        if (!f.empty()) out += " " + f;
+    for (size_t i = 0; i < len; ++i) {
+        hash ^= static_cast<unsigned char>(data[i]);
+        hash *= 1099511628211ULL;
     }
-    if (!optimization.empty()) out += " " + optimization;
-    if (!profiling.empty()) out += " " + profiling;
-    if (!lto.empty()) out += " " + lto;
-    append_prefixed_flags(out, warnings, "-W");
-    if (debugging) out += " -g";
-    append_prefixed_flags(out, include_dirs, "-I");
-    append_prefixed_flags(out, framework_paths, "-F");
-    return out;
+    return hash;
 }
+
+std::string to_hex64(uint64_t val)
+{
+    std::ostringstream oss;
+    oss << std::hex << std::setfill('0') << std::setw(16) << val;
+    return oss.str();
+}
+
+std::string hash_string(const std::string& s)
+{
+    uint64_t h = fnv1a_update(14695981039346656037ULL, s.data(), s.size());
+    return to_hex64(h);
+}
+
+std::string hash_file(const fs::path& p)
+{
+    std::ifstream in(p, std::ios::binary);
+    if (!in.is_open()) return "";
+    uint64_t h = 14695981039346656037ULL;
+    char buf[8192];
+    while (in.read(buf, sizeof(buf)) || in.gcount() > 0) {
+        h = fnv1a_update(h, buf, static_cast<size_t>(in.gcount()));
+    }
+    return to_hex64(h);
+}
+
+std::string compute_headers_hash(const BuildConfig& cfg)
+{
+    std::vector<fs::path> roots;
+    roots.push_back(cfg.src_dir.empty() ? fs::path(".") : fs::path(cfg.src_dir));
+    for (const std::string& inc : cfg.include_dirs) {
+        fs::path p(inc);
+        if (!p.is_absolute()) roots.push_back(p);
+    }
+
+    std::vector<std::string> header_files;
+    for (const fs::path& root : roots) {
+        std::error_code ec;
+        if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) continue;
+        for (auto it = fs::recursive_directory_iterator(root, ec);
+             it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (ec) break;
+            std::string name = it->path().filename().string();
+            if (it->is_directory(ec)) {
+                if (name.starts_with(".") || name == "build" || name == "obj") {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
+            if (it->is_regular_file(ec) && is_header_extension(name)) {
+                header_files.push_back(it->path().lexically_normal().generic_string());
+            }
+        }
+    }
+
+    std::sort(header_files.begin(), header_files.end());
+    header_files.erase(std::unique(header_files.begin(), header_files.end()), header_files.end());
+
+    uint64_t combined = 14695981039346656037ULL;
+    for (const std::string& hdr : header_files) {
+        std::string entry = hdr + ":" + hash_file(hdr) + "\n";
+        combined = fnv1a_update(combined, entry.data(), entry.size());
+    }
+    return to_hex64(combined);
+}
+
+using HashCache = std::unordered_map<std::string, std::string>;
+
+HashCache load_hash_cache(const fs::path& cache_file)
+{
+    HashCache cache;
+    std::ifstream in(cache_file);
+    if (!in.is_open()) return cache;
+    std::string line;
+    while (std::getline(in, line)) {
+        size_t tab = line.find('\t');
+        if (tab != std::string::npos) {
+            cache[line.substr(0, tab)] = line.substr(tab + 1);
+        }
+    }
+    return cache;
+}
+
+void save_hash_cache(const fs::path& cache_file, const HashCache& cache)
+{
+    if (cache_file.has_parent_path()) {
+        fs::create_directories(cache_file.parent_path());
+    }
+    std::vector<std::pair<std::string, std::string>> sorted(cache.begin(), cache.end());
+    std::sort(sorted.begin(), sorted.end());
+    std::ostringstream out;
+    for (const auto& [k, v] : sorted) {
+        out << k << "\t" << v << "\n";
+    }
+    write_string_to_file(cache_file.string(), out.str());
+}
+
+int run_incremental_build(const BuildConfig& cfg, bool force_rebuild)
+{
+    validate_compiler_or_exit(cfg.compiler);
+
+    std::vector<std::string> all_files = cfg.source_paths();
+    if (all_files.empty()) {
+        std::cerr << "Error: No source files configured in blmake.lua." << std::endl;
+        return 1;
+    }
+
+    fs::path state_dir = cfg.watcher_dir();
+    fs::path obj_root = state_dir / "obj";
+    fs::path cache_file = state_dir / "hashes.txt";
+
+    if (force_rebuild) {
+        clean_watcher_cache(cfg);
+    }
+
+    HashCache cache = load_hash_cache(cache_file);
+    std::string compile_sig = hash_string(cfg.compiler + cfg.compile_flags());
+    std::string headers_sig = compute_headers_hash(cfg);
+    std::string link_sig = hash_string(cfg.compiler + cfg.link_flags() + " -> " + cfg.resolved_binary_path());
+
+    bool global_changed = (cache["__compile_flags__"] != compile_sig) ||
+                          (cache["__headers__"] != headers_sig);
+    if (global_changed) {
+        std::error_code ec;
+        fs::remove_all(obj_root, ec);
+        cache.clear();
+        cache["__compile_flags__"] = compile_sig;
+        cache["__headers__"] = headers_sig;
+        save_hash_cache(cache_file, cache);
+    }
+
+    std::string compile_prefix = cfg.compiler + cfg.compile_flags() + " -c ";
+    std::vector<std::tuple<std::string, std::string, std::string, std::string>> to_compile;
+
+    for (const std::string& src : all_files) {
+        std::string curr_hash = hash_file(src);
+        if (curr_hash.empty()) {
+            std::cerr << "Error: Source file not found: " << src << std::endl;
+            return 1;
+        }
+        std::string obj = cfg.object_path_for(src);
+        if (cache[src] != curr_hash || !fs::exists(obj)) {
+            std::string cmd = compile_prefix + src + " -o " + obj;
+            to_compile.emplace_back(src, obj, curr_hash, cmd);
+        }
+    }
+
+    bool need_link = !to_compile.empty() ||
+                     (cache["__link_flags__"] != link_sig) ||
+                     !fs::exists(cfg.resolved_binary_path());
+
+    if (!need_link) {
+        std::cout << "No changes detected. Recompilation not necessary." << std::endl;
+        return 0;
+    }
+
+    std::string link_cmd = cfg.compiler;
+    for (const std::string& src : all_files) {
+        link_cmd += " " + cfg.object_path_for(src);
+    }
+    link_cmd += cfg.link_flags();
+    std::string out_path = cfg.output_path();
+    if (!out_path.empty()) {
+        link_cmd += " -o " + out_path;
+    }
+
+    std::cout << "Running commands:" << std::endl;
+    for (const auto& [src, obj, hash, cmd] : to_compile) {
+        std::cout << cmd << std::endl << std::endl;
+    }
+    std::cout << link_cmd << std::endl << std::endl;
+
+    for (const auto& [src, obj, hash, cmd] : to_compile) {
+        fs::path obj_p(obj);
+        if (obj_p.has_parent_path()) {
+            fs::create_directories(obj_p.parent_path());
+        }
+        std::string mutable_cmd = cmd;
+        std::pair<int, std::string> err = OS::run_command(mutable_cmd);
+        if (check_error_passive(err.first, err.second)) return 1;
+        if (!err.second.empty()) std::cout << err.second << std::endl;
+
+        cache[src] = hash;
+        save_hash_cache(cache_file, cache);
+    }
+
+    std::pair<int, std::string> link_err = OS::run_command(link_cmd);
+    if (check_error_passive(link_err.first, link_err.second)) return 1;
+    if (!link_err.second.empty()) std::cout << link_err.second << std::endl;
+
+    cache["__link_flags__"] = link_sig;
+    save_hash_cache(cache_file, cache);
+
+    std::cout << "Compiled successfully!\n" << std::endl;
+    return 0;
+}
+
+} // namespace
 
 bool BuildConfig::is_cpp() const
 {
@@ -256,6 +449,41 @@ std::string BuildConfig::std_flag() const
     if (std_ver.empty()) return "";
     if (std_ver.starts_with("-std=")) return std_ver;
     return "-std=" + std_ver;
+}
+
+std::string BuildConfig::compile_flags() const
+{
+    std::string out;
+    std::string std_f = std_flag();
+    if (!std_f.empty()) out += " " + std_f;
+    append_prefixed_flags(out, defines, "-D");
+    for (const std::string& f : flags) {
+        if (!f.empty()) out += " " + f;
+    }
+    if (!optimization.empty()) out += " " + optimization;
+    if (!profiling.empty()) out += " " + profiling;
+    if (!lto.empty()) out += " " + lto;
+    append_prefixed_flags(out, warnings, "-W");
+    if (debugging) out += " -g";
+    append_prefixed_flags(out, include_dirs, "-I");
+    append_prefixed_flags(out, framework_paths, "-F");
+    return out;
+}
+
+std::string BuildConfig::link_flags() const
+{
+    std::string out;
+    if (!optimization.empty()) out += " " + optimization;
+    if (!profiling.empty()) out += " " + profiling;
+    if (!lto.empty()) out += " " + lto;
+    append_prefixed_flags(out, lib_dirs, "-L");
+    append_prefixed_flags(out, libs, "-l");
+    for (const std::string& lf : linker_flags) {
+        if (!lf.empty()) out += " " + lf;
+    }
+    append_prefixed_flags(out, framework_paths, "-F");
+    append_prefixed_flags(out, frameworks, "-framework ");
+    return out;
 }
 
 std::string BuildConfig::cmake_standard() const
@@ -305,10 +533,33 @@ std::string BuildConfig::output_path() const
     return out_dir + "/" + output;
 }
 
+std::string BuildConfig::resolved_binary_path() const
+{
+    std::string out = output_path();
+    if (!out.empty()) return out;
+#if defined(OS_WINDOWS)
+    return "a.exe";
+#else
+    return "a.out";
+#endif
+}
+
 std::string BuildConfig::watcher_dir() const
 {
-    if (src_dir.empty()) return "watcher";
-    return src_dir + "/watcher";
+    return ".blmake";
+}
+
+std::string BuildConfig::object_path_for(const std::string& source_path) const
+{
+    fs::path rel = fs::path(source_path).lexically_normal();
+    fs::path sanitized;
+    for (const fs::path& part : rel) {
+        std::string s = part.string();
+        if (s == "..") sanitized /= "__";
+        else if (s != "." && !s.empty()) sanitized /= s;
+    }
+    sanitized.replace_extension(".o");
+    return (fs::path(watcher_dir()) / "obj" / sanitized).generic_string();
 }
 
 std::string get_blmake_config_type(lua_State* L)
@@ -334,39 +585,30 @@ BuildConfig load_build_config(lua_State* L)
     cfg.out_dir = strip_trailing_slashes(get_lua_str(L, "out_dir"));
     cfg.output = get_lua_str(L, "output");
 
-    // Exclusions and source files (with glob expansion)
     append_unique(cfg.exclude, get_lua_table(L, "exclude"));
     append_unique(cfg.exclude, get_lua_table(L, "exclude_files"));
     cfg.files = expand_files(get_lua_table(L, "files"), cfg.src_dir, cfg.exclude);
 
-    // Include directories (primary: include_dirs, alias: includes)
     append_normalized(cfg.include_dirs, get_lua_table(L, "include_dirs"), "-I");
     append_normalized(cfg.include_dirs, get_lua_table(L, "includes"), "-I");
 
-    // Preprocessor defines (primary: defines, alias: preproc_opts)
     append_normalized(cfg.defines, get_lua_table(L, "defines"), "-D");
     append_normalized(cfg.defines, get_lua_table(L, "preproc_opts"), "-D");
 
-    // Library directories (primary: lib_dirs, alias: linker_opts)
     append_normalized(cfg.lib_dirs, get_lua_table(L, "lib_dirs"), "-L");
     append_normalized(cfg.lib_dirs, get_lua_table(L, "linker_opts"), "-L");
 
-    // Linked libraries (primary: libs, alias: dependencies)
     append_normalized(cfg.libs, get_lua_table(L, "libs"), "-l");
     append_normalized(cfg.libs, get_lua_table(L, "dependencies"), "-l");
 
-    // Raw linker flags (primary: linker_flags, alias: ldflags)
     append_unique(cfg.linker_flags, get_lua_table(L, "linker_flags"));
     append_unique(cfg.linker_flags, get_lua_table(L, "ldflags"));
 
-    // macOS frameworks
     append_normalized(cfg.framework_paths, get_lua_table(L, "framework_paths"), "-F");
     append_normalized(cfg.frameworks, get_lua_table(L, "frameworks"), "-framework ");
 
-    // Warnings (accept both "all" and "-Wall")
     append_normalized(cfg.warnings, get_lua_table(L, "warnings"), "-W");
 
-    // Compiler flags + backwards compatibility with lang_exts / custom_flags / platform_opts
     append_unique(cfg.flags, get_lua_table(L, "flags"));
     append_unique(cfg.flags, get_lua_table(L, "compiler_flags"));
     for (const std::string& ext : get_lua_table(L, "lang_exts")) {
@@ -391,7 +633,6 @@ BuildConfig load_build_config(lua_State* L)
     }
     lua_pop(L, 1);
 
-    // Environment variables: env_vars = { CC = "gcc", ... }
     lua_getfield(L, -1, "env_vars");
     if (lua_istable(L, -1)) {
         lua_pushnil(L);
@@ -408,7 +649,6 @@ BuildConfig load_build_config(lua_State* L)
     }
     lua_pop(L, 1);
 
-    // Build hooks: hooks = { pre_build = "...", post_build = "..." }
     lua_getfield(L, -1, "hooks");
     if (lua_istable(L, -1)) {
         cfg.pre_build = get_lua_str(L, "pre_build");
@@ -416,7 +656,6 @@ BuildConfig load_build_config(lua_State* L)
     }
     lua_pop(L, 1);
 
-    // Project metadata (nested project_metadata table or top-level name/version)
     cfg.metadata.name = get_lua_str(L, "name");
     cfg.metadata.version = get_lua_str(L, "version");
     lua_getfield(L, -1, "project_metadata");
@@ -432,7 +671,6 @@ BuildConfig load_build_config(lua_State* L)
 
     lua_pop(L, 1); // Pop config table
 
-    // Infer sensible default compiler if omitted
     if (cfg.compiler.empty()) {
         bool cpp = false;
         for (const std::string& f : cfg.files) {
@@ -448,7 +686,6 @@ BuildConfig load_build_config(lua_State* L)
 #endif
     }
 
-    // Normalize numeric-only std like "20" -> "c++20" or "17" -> "c17"
     if (!cfg.std_ver.empty() &&
         std::all_of(cfg.std_ver.begin(), cfg.std_ver.end(), ::isdigit)) {
         cfg.std_ver = (cfg.is_cpp() ? "c++" : "c") + cfg.std_ver;
@@ -510,70 +747,101 @@ std::string construct_build_command(const BuildConfig& cfg)
     return cmd;
 }
 
-std::vector<std::string> construct_incremental_build_commands(const BuildConfig& cfg)
+int execute_build(const BuildConfig& cfg, bool force_rebuild)
 {
-    validate_compiler_or_exit(cfg.compiler);
+    apply_env_vars(cfg);
+    if (!cfg.pre_build.empty()) run_pre_build_script(cfg);
+    ensure_output_dir(cfg);
 
-    std::vector<std::string> result;
-    std::vector<std::string> all_files = cfg.source_paths();
-    if (all_files.empty()) return result;
-
-    std::string watch_dir = cfg.watcher_dir();
-    std::string target_dir = cfg.src_dir.empty() ? "." : cfg.src_dir;
-    std::string watcher_cmd = watch_dir + "/watcher " + target_dir;
-    OS::run_command(watcher_cmd);
-
-    std::string recompile_contents = read_file(watch_dir + "/recompile_list.txt");
-    std::string joined_all = join(all_files, " ");
-    std::string filtered = filter_files(joined_all, recompile_contents);
-    std::vector<std::string> changed_files = filter_file_list(split(filtered, " "));
-    if (changed_files.empty()) return result;
-
-    std::string compile_prefix = cfg.compiler + cfg.compile_flags() + " -c ";
-    for (const std::string& file : changed_files) {
-        std::string obj = file.substr(0, file.find_last_of('.')) + ".o";
-        result.push_back(compile_prefix + file + " -o " + obj);
+#if OS_UNIX_LIKE_DEFINED
+    if (fs::is_directory(cfg.watcher_dir())) {
+        int rc = run_incremental_build(cfg, force_rebuild);
+        if (rc != 0) return rc;
     }
-
-    std::string link_cmd = cfg.compiler;
-    if (!cfg.optimization.empty()) link_cmd += " " + cfg.optimization;
-    if (!cfg.profiling.empty()) link_cmd += " " + cfg.profiling;
-    if (!cfg.lto.empty()) link_cmd += " " + cfg.lto;
-
-    for (const std::string& file : all_files) {
-        std::string obj = file.substr(0, file.find_last_of('.')) + ".o";
-        link_cmd += " " + obj;
+    else {
+        if (cfg.source_paths().empty()) {
+            std::cerr << "Error: No source files configured in blmake.lua." << std::endl;
+            return 1;
+        }
+        std::string command = construct_build_command(cfg);
+        std::cout << command << std::endl << std::endl;
+        std::pair<int, std::string> err = OS::run_command(command);
+        if (check_error_passive(err.first, err.second)) return 1;
+        if (!err.second.empty()) std::cout << err.second << std::endl;
+        std::cout << "Compiled successfully!\n" << std::endl;
     }
+#else
+    (void)force_rebuild;
+    std::string command = construct_build_command(cfg);
+    std::cout << command << std::endl << std::endl;
+    std::pair<int, std::string> err = OS::run_command(command);
+    if (check_error_passive(err.first, err.second)) return 1;
+    if (!err.second.empty()) std::cout << err.second << std::endl;
+    std::cout << "Compiled successfully!\n" << std::endl;
+#endif
 
-    append_prefixed_flags(link_cmd, cfg.lib_dirs, "-L");
-    append_prefixed_flags(link_cmd, cfg.libs, "-l");
-    for (const std::string& lf : cfg.linker_flags) {
-        if (!lf.empty()) link_cmd += " " + lf;
-    }
-    append_prefixed_flags(link_cmd, cfg.framework_paths, "-F");
-    append_prefixed_flags(link_cmd, cfg.frameworks, "-framework ");
-
-    std::string out = cfg.output_path();
-    if (!out.empty()) {
-        link_cmd += " -o " + out;
-    }
-    result.push_back(link_cmd);
-    return result;
+    if (!cfg.post_build.empty()) run_post_build_script(cfg);
+    return 0;
 }
 
-std::string handle_command_construction(lua_State* L)
+int run_built_project(const BuildConfig& cfg, const std::vector<std::string>& args)
 {
-    return construct_build_command(load_build_config(L));
+    std::string bin = cfg.resolved_binary_path();
+#if defined(OS_UNIX_LIKE)
+    if (bin.find('/') == std::string::npos) {
+        bin = "./" + bin;
+    }
+#endif
+    if (!fs::exists(bin)) {
+        std::cerr << "Error: Built executable not found at '" << bin << "'." << std::endl;
+        return 1;
+    }
+    return OS::run_interactive(bin, args);
 }
 
-std::vector<std::string> handle_incremental_command_construction(lua_State* L)
+void clean_watcher_cache(const BuildConfig& cfg)
 {
-    return construct_incremental_build_commands(load_build_config(L));
+    std::error_code ec;
+    fs::path state_dir = cfg.watcher_dir();
+    fs::remove(state_dir / "hashes.txt", ec);
+    fs::remove_all(state_dir / "obj", ec);
+    if (fs::is_directory(state_dir, ec)) {
+        fs::create_directories(state_dir / "obj", ec);
+    }
 }
 
-void clean_prev_json(const BuildConfig& cfg)
+int clean_project(const BuildConfig& cfg)
 {
-    std::string path = cfg.watcher_dir() + "/prev.json";
-    write_string_to_file(path, "{}");
-    std::cout << "prev.json cleaned successfully!" << std::endl;
+    std::error_code ec;
+    size_t removed_count = 0;
+
+    std::string bin = cfg.resolved_binary_path();
+    if (fs::exists(bin, ec)) {
+        fs::remove(bin, ec);
+        if (!ec) ++removed_count;
+    }
+
+    fs::path state_dir = cfg.watcher_dir();
+    if (fs::exists(state_dir / "hashes.txt", ec)) {
+        fs::remove(state_dir / "hashes.txt", ec);
+        ++removed_count;
+    }
+    if (fs::exists(state_dir / "obj", ec)) {
+        removed_count += static_cast<size_t>(fs::remove_all(state_dir / "obj", ec));
+        if (fs::is_directory(state_dir, ec)) {
+            fs::create_directories(state_dir / "obj", ec);
+        }
+    }
+
+    for (const std::string& src : cfg.source_paths()) {
+        fs::path stray_obj = fs::path(src);
+        stray_obj.replace_extension(".o");
+        if (fs::exists(stray_obj, ec)) {
+            fs::remove(stray_obj, ec);
+            ++removed_count;
+        }
+    }
+
+    std::cout << "Cleaned build artifacts (" << removed_count << " item(s) removed)." << std::endl;
+    return 0;
 }

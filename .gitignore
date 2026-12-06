@@ -1,6 +1,7 @@
 # Build artifacts & binaries
 *.o
 *.obj
+*.d
 *.out
 a.out
 main
@@ -8,15 +9,14 @@ blmake
 build/
 obj/
 custom_example/build/
-src/align-comments/align-comments
 
-# Watcher runtime state
-**/recompile_list.txt
+# Incremental build state
+.blmake/
+custom_example/.blmake/
 
 # Scratch & local files
 planning.txt
 cmake_example
 NodeStorage
 custom_example/include
-src/safe_build_templates.txt
 summary.txt

@@ -4,6 +4,7 @@
 #include <vector>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <filesystem>
 #include <algorithm>
 #include "utils.hpp"
@@ -51,11 +52,14 @@ struct BuildConfig {
     std::string project_version() const;
     std::string std_flag() const;
     std::string compile_flags() const;
+    std::string link_flags() const;
     std::string cmake_standard() const;
     std::string premake_dialect() const;
     std::vector<std::string> source_paths() const;
     std::string output_path() const;
+    std::string resolved_binary_path() const;
     std::string watcher_dir() const;
+    std::string object_path_for(const std::string& source_path) const;
 };
 
 BuildConfig load_build_config(lua_State* L);
@@ -65,11 +69,11 @@ void apply_env_vars(const BuildConfig& cfg);
 void ensure_output_dir(const BuildConfig& cfg);
 
 std::string construct_build_command(const BuildConfig& cfg);
-std::vector<std::string> construct_incremental_build_commands(const BuildConfig& cfg);
 
-std::string handle_command_construction(lua_State* L);
-std::vector<std::string> handle_incremental_command_construction(lua_State* L);
+int execute_build(const BuildConfig& cfg, bool force_rebuild = false);
+int run_built_project(const BuildConfig& cfg, const std::vector<std::string>& args);
+int clean_project(const BuildConfig& cfg);
 
 void run_pre_build_script(const BuildConfig& cfg);
 void run_post_build_script(const BuildConfig& cfg);
-void clean_prev_json(const BuildConfig& cfg);
+void clean_watcher_cache(const BuildConfig& cfg);

@@ -92,6 +92,60 @@ std::pair<int, std::string> OS::run_command(std::string& arg)
     return result;
 }
 
+int OS::run_interactive(const std::string& executable, const std::vector<std::string>& args)
+{
+#if defined(OS_UNIX_LIKE)
+    std::vector<char*> cargs;
+    cargs.reserve(args.size() + 2);
+    cargs.push_back(strdup(executable.c_str()));
+    for (const std::string& a : args) {
+        cargs.push_back(strdup(a.c_str()));
+    }
+    cargs.push_back(nullptr);
+
+    pid_t pid = fork();
+    if (pid == -1) {
+        perror("fork failed");
+        for (char* p : cargs) free(p);
+        return 1;
+    }
+    if (pid == 0) {
+        execvp(cargs[0], cargs.data());
+        perror("execvp failed");
+        exit(EXIT_FAILURE);
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    for (char* p : cargs) free(p);
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    return 1;
+#elif defined(OS_WINDOWS)
+    std::string cmd = "\"" + executable + "\"";
+    for (const std::string& a : args) {
+        cmd += " \"" + a + "\"";
+    }
+    PROCESS_INFORMATION processInfo{};
+    STARTUPINFO startupInfo{};
+    startupInfo.cb = sizeof(startupInfo);
+    if (!CreateProcess(NULL, cmd.data(), NULL, NULL, TRUE, 0, NULL, NULL, &startupInfo, &processInfo)) {
+        return 1;
+    }
+    WaitForSingleObject(processInfo.hProcess, INFINITE);
+    DWORD exitCode = 0;
+    GetExitCodeProcess(processInfo.hProcess, &exitCode);
+    CloseHandle(processInfo.hProcess);
+    CloseHandle(processInfo.hThread);
+    return static_cast<int>(exitCode);
+#else
+    (void)executable;
+    (void)args;
+    return 1;
+#endif
+}
+
 #if defined(OS_WINDOWS)
 static std::pair<int, std::string> OS::run_command_windows(const std::string& command) 
 {

@@ -29,7 +29,8 @@ namespace CompileCommands
 
 namespace Watcher
 {
-    size_t generate_watcher_structure(const BuildConfig& cfg);
+    size_t enable_watcher(const BuildConfig& cfg);
+    size_t disable_watcher(const BuildConfig& cfg);
 };
 
 namespace Blmake

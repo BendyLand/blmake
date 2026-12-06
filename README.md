@@ -1,39 +1,44 @@
 # blmake
 
-A straightforward build tool for C/C++!
+A straightforward Lua-configured build tool for C/C++!
 
-**Note:** This tool mainly works on Unix-like systems. I will try to build in functionality for Windows, but since it is more common to compile via IDE on Windows, the behavior will likely be limited to generating build files.
+## Building & Installing
+
+Requires a C++20 compiler (`g++` or `clang++`) and Lua development headers (`liblua5.4-dev` / `liblua5.3-dev` on Linux, or `brew install lua` on macOS).
+
+```bash
+make            # builds ./blmake
+sudo make install  # optional: installs to /usr/local/bin
+```
+
+Once built, `blmake` can also build itself via its own `blmake.lua`.
 
 ## About
 
-`blmake` is the third and final project in my series of build tools. The other two (`blrun` and `blbld`), are meant for smaller projects in various languages, while blmake is designed for larger, more complex projects primarily in C/C++. Although blmake has a steeper learning curve, it offers more functionality for situations where the other tools fall short, yet is still far simpler than traditional build tools. 
-*Note:* These tools are most stable on MacOS, as that is what they are developed on. I will attempt to keep them working on Windows and Linux as well, but behavior may be unpredictable at times, and may not even work at all. Please use with caution.
-Here is a quick overview of all three tools:
- - `blrun`: 
-     - The smallest of the build tools. 
-     - Use for small compiled projects that don't include external dependencies. 
-     - There may be several files.
-     - There is only a command to compile and run the project.
- - `blbld`: 
-     - A moderate sized build tool. 
-     - Use for projects that may have extra includes (-I) or for projects with a slightly more in depth directory structure. 
-     - There may be several files and basic dependencies, like an extra Include path.
-     - There are more commands to compile individual files, compile everything to an object file (.o), compile everything directly, etc. 
- - `blmake` (this project):
-     - The largest of the build tools.
-     - Use for projects that would normally warrant the usage of something like Make.
-     - Rather than defining its own custom syntax, `blmake` expects a Lua file called `blmake.lua` defining a `Build` table.
-     - There are commands to generate this config file with auto-detected project defaults (`src/`, `include/`, compiler, language standard, and source files):
-       - Run `blmake gen [option]` (`--force` / `-f` to overwrite an existing `blmake.lua`).
-       - The preset options are: `full` (default), `build`, `simple`, `tiny`, and `test`. All presets share the same unified `Build` schema so you can add fields freely as your project grows.
-       - Run `blmake align` to neatly align inline `--` comments in `blmake.lua`.
-     - After generating `blmake.lua`, you can export build/IDE configs directly from it:
-       - Premake5: `blmake gen premake` or `blmake premake` (generates `premake5.lua`).
-       - CMake: `blmake gen cmake` or `blmake cmake` (generates `CMakeLists.txt`).
-       - Clangd / LSP: `blmake gen compile_commands` or `blmake compdb` (generates `compile_commands.json`).
-     - There are commands to generate a file watcher for your project using a blmake.lua config file.
-       - The command to generate the watcher directory is `blmake watch`.
-       - The build tool will automatically run incremental builds if it detects the presence of a watcher directory.
-       - The file watcher depends on a file it generates called 'prev.json'. If the data kept in this file becomes corrupted, it will no longer function properly. To reset 'prev.json', run `blmake watch clean`.
-     - *Note:* The command `blmake` is not available by default on your system. You will need to build the project, rename the binary, and give it executable permissions to use it in this way.
-	
+`blmake` is the third and final project in my series of build tools (`blrun` for quick compile-and-run projects, `blbld` for medium multi-file projects, and `blmake` for larger C/C++ projects that would normally warrant Make or CMake).
+
+Rather than inventing a custom DSL, `blmake` uses a standard Lua file (`blmake.lua`) defining a `Build` table—so static configuration stays readable, and conditional build logic uses ordinary Lua.
+
+## Usage
+
+```text
+blmake [build]                     Build project using blmake.lua
+blmake rebuild (-B)                Force a full clean recompile
+blmake run [-- args...]            Build and run the output executable
+blmake clean                       Remove built binary and cached object files
+blmake gen [type] [-f|--force]     Generate blmake.lua with auto-detected defaults
+                                   Types: full (default), build, simple, tiny, test
+blmake [gen] cmake                 Generate CMakeLists.txt from blmake.lua
+blmake [gen] premake               Generate premake5.lua from blmake.lua
+blmake [gen] compile_commands      Generate compile_commands.json (alias: compdb)
+blmake align [file]                Align inline comments in blmake.lua
+blmake watch                       Enable incremental builds (.blmake/)
+blmake watch clean                 Reset incremental build cache
+blmake watch off                   Disable incremental builds and remove .blmake/
+blmake help (-h, --help)           Show help menu
+```
+
+### Highlights
+- **Smart `gen` presets:** Running `blmake gen` (or `blmake gen simple`, `tiny`, `build`, `test`) inspects your project directory (`src/`, `include/`, `build/`, source extensions) and fills in working defaults automatically. All presets share the same `Build` schema so you can add fields freely as your project grows.
+- **Zero-clutter incremental builds:** Run `blmake watch` once to opt into incremental builds. Object files and content hashes (covering sources, project headers, and compiler/linker flags) are stored inside `.blmake/` without cluttering `src/`.
+- **Build file & LSP export:** Export a clean `CMakeLists.txt`, `premake5.lua`, or `compile_commands.json` (for `clangd` editor autocomplete) straight from `blmake.lua`.
