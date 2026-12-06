@@ -72,24 +72,29 @@ namespace Cmake
         if (kind == "Full_build") {
             lua_getglobal(L, "Full_build");
             result = populate_full_build_cmake_template(L, contents);
+            lua_pop(L, 1);
         }
         else if (kind == "Build") {
             lua_getglobal(L, "Build");
             // Build and Full_build have the same config for cmake
             result = populate_full_build_cmake_template(L, contents);
+            lua_pop(L, 1);
         }
         else if (kind == "Simple_build") {
             lua_getglobal(L, "Simple_build");
             result = populate_simple_build_cmake_template(L, contents);
+            lua_pop(L, 1);
         }
         else if (kind == "Tiny_build") {
             lua_getglobal(L, "Tiny_build");
             result = populate_tiny_build_cmake_template(L, contents);
+            lua_pop(L, 1);
         }
         else if (kind == "Test_build") {
             lua_getglobal(L, "Test_build");
             // Test_build and Full_build have the same config for cmake
             result = populate_full_build_cmake_template(L, contents);
+            lua_pop(L, 1);
         }
         return result;
     }
@@ -169,7 +174,8 @@ namespace Cmake
             {"COMPILATION_FLAGS", compilation_flags},
             {"CMAKE_PREFIX_PATH", get_lua_table_as_str(L, "framework_paths")},
         };
-        std::string all_deps = get_lua_table_as_str(L, "dependencies") + " " + get_lua_table_as_str(L, "framework_paths");
+        std::string all_deps = get_lua_table_as_str(L, "dependencies") + " " + get_lua_table_as_str(L, "frameworks");
+        trim(all_deps, " ");
         all_deps = replace_all(all_deps, " ", "\n");
         std::unordered_map<std::string, std::string> mline_paren_keywords = {
             {"set(SOURCE_FILES", files},
@@ -371,42 +377,38 @@ size_t check_for_gen_arg(int argc, char** argv)
 
 size_t handle_cl_args(int argc, char** argv, lua_State* L)
 {
-    if (argv[1] == std::string("help")) {
+    std::string cmd = argv[1];
+    if (cmd == "help" || cmd == "-h" || cmd == "--help") {
         print_help_menu();
         return 0;
     }
-    else if (argv[1] == std::string("align")) {
+    else if (cmd == "align") {
         //todo: write function below
         // align_config_comments();
         return 0;
     }
-    else if (argv[1] == std::string("watch")) {
-        if (argc > 2) {
-            if (argv[2] == std::string("clean")) {
-                clean_prev_json(L);
-                return 0;
-            }
+    else if (cmd == "watch") {
+        if (argc > 2 && std::string(argv[2]) == "clean") {
+            clean_prev_json(L);
+            return 0;
         }
         size_t err = Watcher::generate_watcher_structure(L);
         return err;
     }
-    else if (std::string(argv[1]) == "gen") {
-        if (std::string(argv[2]) == "premake") {
-            size_t err = Premake::handle_template_generation(L);
-            return err;
+    else if (cmd == "gen" && argc > 2) {
+        std::string sub = to_lower(argv[2]);
+        if (sub == "premake") {
+            return Premake::handle_template_generation(L);
         }
-        else {
-            size_t err = Cmake::handle_template_generation(L);
-            return err;
+        else if (sub == "cmake") {
+            return Cmake::handle_template_generation(L);
         }
     }
-    else if (std::string(argv[1]) == "premake") {
-        size_t err = Premake::handle_template_generation(L);
-        return err;
+    else if (cmd == "premake") {
+        return Premake::handle_template_generation(L);
     }
-    else if (std::string(argv[1]) == "cmake") {
-        size_t err = Cmake::handle_template_generation(L);
-        return err;
+    else if (cmd == "cmake") {
+        return Cmake::handle_template_generation(L);
     }
     return 1;
 }
@@ -448,7 +450,6 @@ namespace Premake
     size_t handle_template_generation(lua_State* L)
     {
         std::string contents = generate_premake_build(L);
-        contents = populate_premake_template(L, contents);
         size_t err = write_string_to_file("./premake5.lua", contents);
         if (err == 0) std::cout << "Premake file generated successfully!" << std::endl;
         return err;
@@ -483,7 +484,7 @@ namespace Premake
         std::string tbl = get_lua_table_as_str(L, "lang_exts");
         std::string dialect = tbl.find("-std=c++") != std::string::npos ? to_uppercase(tbl.substr(tbl.find("-std=c++")+5, 10)) : "";
         std::string language = get_lua_str(L, "compiler");
-        if (language == "g++") language = "C++";
+        if (language == "g++" || language == "clang++") language = "C++";
         else if (language == "gcc" || language == "clang") language = "C";
         std::string out_dir = get_lua_str(L, "out_dir");
         std::unordered_map<std::string, std::string> str_keywords = {
@@ -547,7 +548,7 @@ namespace Premake
         std::string tbl = get_lua_table_as_str(L, "lang_exts");
         std::string dialect = tbl.find("-std=c++") != std::string::npos ? to_uppercase(tbl.substr(tbl.find("-std=c++")+5, 10)) : "";
         std::string language = get_lua_str(L, "compiler");
-        if (language == "g++") language = "C++";
+        if (language == "g++" || language == "clang++") language = "C++";
         else if (language == "gcc" || language == "clang") language = "C";
         std::string out_dir = get_lua_str(L, "out_dir");
         std::unordered_map<std::string, std::string> str_keywords = {
@@ -583,7 +584,7 @@ namespace Premake
         std::vector<std::string> temp_vec = split(result, "\n");
         std::vector<std::string>* lines = &temp_vec;
         std::string language = get_lua_str(L, "compiler");
-        if (language == "g++") language = "C++";
+        if (language == "g++" || language == "clang++") language = "C++";
         else if (language == "gcc" || language == "clang") language = "C";
         std::unordered_map<std::string, std::string> str_keywords = {
             {"workspace", get_blmake_config_type(L)} ,
@@ -613,7 +614,7 @@ namespace Premake
         std::vector<std::string> temp_vec = split(result, "\n");
         std::vector<std::string>* lines = &temp_vec;
         std::string language = get_lua_str(L, "compiler");
-        if (language == "g++") language = "C++";
+        if (language == "g++" || language == "clang++") language = "C++";
         else if (language == "gcc" || language == "clang") language = "C";
         std::unordered_map<std::string, std::string> str_keywords = {
             {"workspace", get_blmake_config_type(L)} ,
@@ -643,7 +644,7 @@ namespace Premake
         std::vector<std::string>* lines = &temp_vec;
         std::string tbl = get_lua_table_as_str(L, "lang_exts");
         std::string language = get_lua_str(L, "compiler");
-        if (language == "g++") language = "C++";
+        if (language == "g++" || language == "clang++") language = "C++";
         else if (language == "gcc" || language == "clang") language = "C";
         std::string out_dir = get_lua_str(L, "out_dir");
         std::unordered_map<std::string, std::string> str_keywords = {
@@ -707,22 +708,27 @@ namespace Premake
         if (kind == "Full_build") {
             lua_getglobal(L, "Full_build");
             result = populate_full_build_premake_template(L, contents);
+            lua_pop(L, 1);
         }
         else if (kind == "Build") {
             lua_getglobal(L, "Build");
             result = populate_build_premake_template(L, contents);
+            lua_pop(L, 1);
         }
         else if (kind == "Simple_build") {
             lua_getglobal(L, "Simple_build");
             result = populate_simple_build_premake_template(L, contents);
+            lua_pop(L, 1);
         }
         else if (kind == "Tiny_build") {
             lua_getglobal(L, "Tiny_build");
             result = populate_tiny_build_premake_template(L, contents);
+            lua_pop(L, 1);
         }
         else if (kind == "Test_build") {
             lua_getglobal(L, "Test_build");
             result = populate_test_build_premake_template(L, contents);
+            lua_pop(L, 1);
         }
         return result;
     }
@@ -838,7 +844,7 @@ namespace Watcher
                 src_path += src_dir + "/";
             }
         }
-        lua_pop(L, 1);
+        lua_pop(L, 2);
         src_path += "watcher";
         std::filesystem::create_directory(src_path);
     #if OS_UNIX_LIKE_DEFINED

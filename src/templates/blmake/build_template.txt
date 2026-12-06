@@ -23,7 +23,7 @@ Build = {
 -- Customize behavior below!
 -- For example:
 --[[
-if Full_build.build_type == "Debug" then
-    Full_build.optimization = "-O0"
+if Build.build_type == "Debug" then
+    Build.optimization = "-O0"
 end
 ]]

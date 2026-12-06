@@ -107,7 +107,7 @@ std::vector<std::string> construct_incremental_full_build_commands(lua_State* L)
     watcher_cmd += "watcher/watcher " + prefix;
     if (watcher_cmd.ends_with(" ")) watcher_cmd += ".";
     OS::run_command(watcher_cmd);
-    fs::path check_file = fs::path(read_file(fs::path(get_lua_str(L, "src/dir")) / "watcher/recompile_list.txt"));
+    std::string check_file = read_file((fs::path(get_lua_str(L, "src_dir")) / "watcher/recompile_list.txt").string());
     std::vector<std::string> file_list; 
     std::vector<std::string> all_files; 
     if (lua_istable(L, -1)) {
@@ -115,9 +115,12 @@ std::vector<std::string> construct_incremental_full_build_commands(lua_State* L)
         std::string files = get_table_commands(L, prefix);
         sanitize(files);
         all_files = split(files, " ");
-        files = filter_files(files, check_file.string());
+        files = filter_files(files, check_file);
         file_list = filter_file_list(split(files, " "));
-        if (file_list.size() == 0) return result;
+        if (file_list.size() == 0) {
+            lua_pop(L, 2);
+            return result;
+        }
         for (std::string file : file_list) {
             std::string temp = command + file + " ";
             std::string output = "-o " + file.substr(0, file.find_last_of(".")) + ".o";
@@ -143,6 +146,10 @@ std::vector<std::string> construct_incremental_full_build_commands(lua_State* L)
     if (!optimization.empty()) link_command += " " + optimization;
     if (!profiling.empty()) link_command += " " + profiling;
     if (!platform_opts.empty()) link_command += " " + platform_opts;
+    for (std::string file : all_files) {
+        std::string output = file.substr(0, file.find_last_of(".")) + ".o";
+        link_command += " " + output;
+    }
     temp_cmd = get_lua_table_with_cmds_as_str(L, "linker_opts", "-L");
     if (!temp_cmd.empty()) link_command += " " + temp_cmd;
     temp_cmd = get_lua_table_with_cmds_as_str(L, "dependencies", "-l");
@@ -151,10 +158,6 @@ std::vector<std::string> construct_incremental_full_build_commands(lua_State* L)
     if (!temp_cmd.empty()) link_command += " " + temp_cmd;
     temp_cmd = get_lua_table_with_cmds_as_str(L, "frameworks", "-framework ");
     if (!temp_cmd.empty()) link_command += " " + temp_cmd;
-    for (std::string file : all_files) {
-        std::string output = file.substr(0, file.find_last_of(".")) + ".o";
-        link_command += " " + output;
-    }
     std::string out_dir = "";
     temp_cmd = get_lua_str(L, "out_dir");
     if (!temp_cmd.empty()) out_dir += "-o " + temp_cmd + "/";
@@ -165,6 +168,7 @@ std::vector<std::string> construct_incremental_full_build_commands(lua_State* L)
     }
     link_command += " " + out_dir;
     result.emplace_back(link_command);
+    lua_pop(L, 1);
     return result;
 }
 
@@ -229,6 +233,7 @@ std::string construct_full_build_command(lua_State* L)
     temp_cmd = get_lua_str(L, "output");
     if (!temp_cmd.empty()) output += temp_cmd;
     if (!output.empty()) command += " -o " + output;
+    lua_pop(L, 1);
     return command;
 }
 
@@ -287,7 +292,10 @@ std::vector<std::string> construct_incremental_build_commands(lua_State* L)
         all_files = split(files, " ");
         files = filter_files(files, check_file);
         file_list = filter_file_list(split(files, " "));
-        if (file_list.size() == 0) return result;
+        if (file_list.size() == 0) {
+            lua_pop(L, 2);
+            return result;
+        }
         for (std::string file : file_list) {
             std::string temp = command + file + " ";
             std::string output = "-o " + file.substr(0, file.find_last_of(".")) + ".o";
@@ -311,14 +319,14 @@ std::vector<std::string> construct_incremental_build_commands(lua_State* L)
     }
     lua_pop(L, 1);
     if (!optimization.empty()) link_command += " " + optimization;
-    temp_cmd = get_lua_table_with_cmds_as_str(L, "linker_opts", "-L");
-    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
-    temp_cmd = get_lua_table_with_cmds_as_str(L, "dependencies", "-l");
-    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
     for (std::string file : all_files) {
         std::string output = file.substr(0, file.find_last_of(".")) + ".o";
         link_command += " " + output;
     }
+    temp_cmd = get_lua_table_with_cmds_as_str(L, "linker_opts", "-L");
+    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
+    temp_cmd = get_lua_table_with_cmds_as_str(L, "dependencies", "-l");
+    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
     std::string out_dir = "";
     temp_cmd = get_lua_str(L, "out_dir");
     if (!temp_cmd.empty()) out_dir += "-o " + temp_cmd + "/";
@@ -329,6 +337,7 @@ std::vector<std::string> construct_incremental_build_commands(lua_State* L)
     }
     link_command += " " + out_dir;
     result.emplace_back(link_command);
+    lua_pop(L, 1);
     return result;
 }
 
@@ -382,6 +391,7 @@ std::string construct_build_command(lua_State* L)
     if (!output.empty()) {
         command += " -o " + output;
     }
+    lua_pop(L, 1);
     return command;
 }
 
@@ -405,7 +415,7 @@ std::vector<std::string> construct_incremental_simple_build_commands(lua_State* 
         }
     }
     lua_pop(L, 1);
-    std::string temp_cmd = get_lua_table_as_str(L, "preproc_opts");
+    std::string temp_cmd = get_lua_table_with_cmds_as_str(L, "preproc_opts", "-D");
     if (!temp_cmd.empty()) command += " " + temp_cmd;
     temp_cmd = get_lua_table_as_str(L, "lang_exts");
     if (!temp_cmd.empty()) command += " " + temp_cmd;
@@ -440,7 +450,10 @@ std::vector<std::string> construct_incremental_simple_build_commands(lua_State* 
         all_files = split(files, " ");
         files = filter_files(files, check_file);
         file_list = filter_file_list(split(files, " "));
-        if (file_list.size() == 0) return result;
+        if (file_list.size() == 0) {
+            lua_pop(L, 2);
+            return result;
+        }
         for (std::string file : file_list) {
             std::string temp = command + file + " ";
             std::string output = "-o " + file.substr(0, file.find_last_of(".")) + ".o";
@@ -464,17 +477,18 @@ std::vector<std::string> construct_incremental_simple_build_commands(lua_State* 
     }
     lua_pop(L, 1);
     if (!optimization.empty()) link_command += " " + optimization;
-    temp_cmd = get_lua_table_with_cmds_as_str(L, "linker_opts", "-L");
-    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
-    temp_cmd = get_lua_table_with_cmds_as_str(L, "dependencies", "-l");
-    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
     for (std::string file : all_files) {
         std::string output = file.substr(0, file.find_last_of(".")) + ".o";
         link_command += " " + output;
     }
+    temp_cmd = get_lua_table_with_cmds_as_str(L, "linker_opts", "-L");
+    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
+    temp_cmd = get_lua_table_with_cmds_as_str(L, "dependencies", "-l");
+    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
     temp_cmd = get_lua_str(L, "output");
     if (!temp_cmd.empty()) link_command += " -o " + temp_cmd;
     result.emplace_back(link_command);
+    lua_pop(L, 1);
     return result;
 }
 
@@ -518,6 +532,7 @@ std::string construct_simple_build_command(lua_State* L)
     if (!output.empty()) {
         command += " -o " + output;
     }
+    lua_pop(L, 1);
     return command;
 }
 
@@ -554,7 +569,10 @@ std::vector<std::string> construct_incremental_tiny_build_commands(lua_State* L)
         all_files = split(files, " ");
         files = filter_files(files, check_file);
         file_list = filter_file_list(split(files, " "));
-        if (file_list.size() == 0) return result;
+        if (file_list.size() == 0) {
+            lua_pop(L, 2);
+            return result;
+        }
         for (std::string file : file_list) {
             std::string temp = command + file + " ";
             std::string output = "-o " + file.substr(0, file.find_last_of(".")) + ".o";
@@ -584,6 +602,7 @@ std::vector<std::string> construct_incremental_tiny_build_commands(lua_State* L)
     std::string temp_cmd = get_lua_str(L, "output");
     if (!temp_cmd.empty()) link_command += " -o " + temp_cmd;
     result.emplace_back(link_command);
+    lua_pop(L, 1);
     return result;
 }
 
@@ -603,14 +622,15 @@ std::string construct_tiny_build_command(lua_State* L)
             print_valid_compilers();
             exit(1);
         }
-        lua_pop(L, 1);
     }
+    lua_pop(L, 1);
     std::string files = get_lua_table_as_str(L, "files");
     if (!files.empty()) command += " " + files;
     std::string output = get_lua_str(L, "output");
     if (!output.empty()) {
         command += " -o " + output;
     }
+    lua_pop(L, 1);
     return command;
 }
 
@@ -644,7 +664,6 @@ std::vector<std::string> construct_incremental_test_build_commands(lua_State* L)
     temp_cmd = get_lua_table_with_cmds_as_str(L, "warnings", "-W");
     if (!temp_cmd.empty()) command += " " + temp_cmd;
     std::string prefix = get_lua_str(L, "src_dir");
-    if (!prefix.empty()) prefix += "/";
     lua_getfield(L, -1, "debugging");
     if (lua_isboolean(L, -1)) {
         bool debugging = lua_toboolean(L, -1);
@@ -671,7 +690,10 @@ std::vector<std::string> construct_incremental_test_build_commands(lua_State* L)
         all_files = split(files, " ");
         files = filter_files(files, check_file);
         file_list = filter_file_list(split(files, " "));
-        if (file_list.size() == 0) return result;
+        if (file_list.size() == 0) {
+            lua_pop(L, 2);
+            return result;
+        }
         for (std::string file : file_list) {
             std::string temp = command + file + " ";
             std::string output = "-o " + file.substr(0, file.find_last_of(".")) + ".o";
@@ -695,21 +717,25 @@ std::vector<std::string> construct_incremental_test_build_commands(lua_State* L)
     }
     lua_pop(L, 1);
     if (!optimization.empty()) link_command += " " + optimization;
-    temp_cmd = get_lua_table_with_cmds_as_str(L, "linker_opts", "-L");
-    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
-    temp_cmd = get_lua_table_with_cmds_as_str(L, "dependencies", "-l");
-    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
     for (std::string file : all_files) {
         std::string output = file.substr(0, file.find_last_of(".")) + ".o";
         link_command += " " + output;
     }
+    temp_cmd = get_lua_table_with_cmds_as_str(L, "linker_opts", "-L");
+    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
+    temp_cmd = get_lua_table_with_cmds_as_str(L, "dependencies", "-l");
+    if (!temp_cmd.empty()) link_command += " " + temp_cmd;
     std::string out_dir = "";
     temp_cmd = get_lua_str(L, "out_dir");
     if (!temp_cmd.empty()) out_dir += "-o " + temp_cmd + "/";
     temp_cmd = get_lua_str(L, "output");
-    if (!temp_cmd.empty()) out_dir += temp_cmd;
+    if (!temp_cmd.empty()) {
+        if (!out_dir.empty()) out_dir += temp_cmd;
+        else out_dir += "-o " + temp_cmd;
+    }
     link_command += " " + out_dir;
     result.emplace_back(link_command);
+    lua_pop(L, 1);
     return result;
 }
 
@@ -765,6 +791,7 @@ std::string construct_test_build_command(lua_State* L)
     if (!output.empty()) {
         command += " -o " + output;
     }
+    lua_pop(L, 1);
     return command;
 }
 
@@ -860,6 +887,7 @@ std::string get_config_value(lua_State* L, std::string field)
     else if (lua_istable(L, -1)) {
         result = get_table_commands(L, "");
     }
+    lua_pop(L, 2);
     return result;
 }
 

@@ -25,7 +25,7 @@ void add_all_leading_tabs(std::string& str)
 void remove_space_after_slash(std::string& str)
 {
     size_t idx = str.find("/");
-    if (isalnum(str[idx+1]) || idx == -1) return;
+    if (idx == std::string::npos || idx + 1 >= str.size() || isalnum(str[idx+1])) return;
     str.erase(idx+1, 1);
 }
 
@@ -248,6 +248,7 @@ std::string perform_pre_build_path_extraction(lua_State* L, const char* path)
             lua_pop(L, 1); // Pop value, keep key for next iteration
         }
     }
+    lua_pop(L, 2);
     return result;
 }
 
@@ -261,7 +262,7 @@ std::string extract_pre_build_path(lua_State* L)
         result = perform_pre_build_path_extraction(L, "Build");
     }
     else if (check_table(L, "Simple_build")) {
-        result = perform_pre_build_path_extraction(L, "Simple_Build");
+        result = perform_pre_build_path_extraction(L, "Simple_build");
     }
     else if (check_table(L, "Test_build")) {
         result = perform_pre_build_path_extraction(L, "Test_build");
@@ -275,7 +276,6 @@ bool perform_pre_build_check(lua_State* L, const char* path)
     lua_getglobal(L, path);
     lua_getfield(L, -1, "hooks");
     if (lua_istable(L, -1)) {
-        std::string path = "";
         lua_pushnil(L);
         while (lua_next(L, -2) != 0) {
             // Check if the key is a string
@@ -288,6 +288,7 @@ bool perform_pre_build_check(lua_State* L, const char* path)
             lua_pop(L, 1); // Pop value, keep key for next iteration
         }
     }
+    lua_pop(L, 2);
     return result;
 }
 
@@ -329,6 +330,7 @@ std::string perform_post_build_path_extraction(lua_State* L, const char* path)
             lua_pop(L, 1); // Pop value, keep key for next iteration
         }
     }
+    lua_pop(L, 2);
     return result;
 }
 
@@ -356,7 +358,6 @@ bool perform_post_build_check(lua_State* L, const char* path)
     lua_getglobal(L, path);
     lua_getfield(L, -1, "hooks");
     if (lua_istable(L, -1)) {
-        std::string path = "";
         lua_pushnil(L);
         while (lua_next(L, -2) != 0) {
             // Check if the key is a string
@@ -369,6 +370,7 @@ bool perform_post_build_check(lua_State* L, const char* path)
             lua_pop(L, 1); // Pop value, keep key for next iteration
         }
     }
+    lua_pop(L, 2);
     return result;
 }
 
@@ -576,7 +578,7 @@ bool is_valid_compiler(std::string compiler)
 
 void print_valid_compilers()
 {
-    std::vector<std::string> valid_comps = {"gcc", "g++", "clang", "msvc", "tcc"};
+    std::vector<std::string> valid_comps = {"gcc", "g++", "clang", "clang++", "msvc", "tcc"};
     std::cout << "Valid compilers:" << std::endl;
     for (std::string comp : valid_comps) {
         std::cout << comp << std::endl;
@@ -585,11 +587,17 @@ void print_valid_compilers()
 
 void print_help_menu()
 {
-    std::cout << "\n" << \
-    "Welcome to the blmake help menu!\n\n" << \
-    "Usage:\nblmake <command> <args>\n\n" << \
-    "The available commands are:\n" << \
-    "gen <config_type> (full, build, simple, tiny, test)\nhelp\n" << std::endl;
+    std::cout << "\n"
+        << "Welcome to the blmake help menu!\n\n"
+        << "Usage:\n"
+        << "  blmake                       Build project using blmake.lua\n"
+        << "  blmake gen [type]            Generate blmake.lua (full, build, simple, tiny, test; default: full)\n"
+        << "  blmake [gen] cmake           Generate CMakeLists.txt from blmake.lua\n"
+        << "  blmake [gen] premake         Generate premake5.lua from blmake.lua\n"
+        << "  blmake watch                 Generate incremental build watcher\n"
+        << "  blmake watch clean           Reset watcher state (prev.json)\n"
+        << "  blmake help (-h, --help)     Show this help menu\n"
+        << std::endl;
 }
 
 std::vector<std::string> filter_file_list(const std::vector<std::string>& vec)

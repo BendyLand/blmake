@@ -1,3 +1,19 @@
+# Build artifacts & binaries
+*.o
+*.obj
+*.out
+a.out
+main
+blmake
+build/
+obj/
+custom_example/build/
+src/align-comments/align-comments
+
+# Watcher runtime state
+**/recompile_list.txt
+
+# Scratch & local files
 planning.txt
 cmake_example
 NodeStorage
