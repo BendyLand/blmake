@@ -196,7 +196,7 @@
 			_OPTIONS["help"] = ""
 		end
 
-		-- Infer action when invoked with front-end flags or zero arguments
+		-- Infer action when invoked with front-end flags, or default to printing help when invoked with no arguments
 		if not _ACTION and not _OPTIONS["help"] and not _OPTIONS["version"] and not _OPTIONS["interactive"] then
 			if _OPTIONS["rebuild"] then
 				_ACTION = "rebuild"
@@ -206,17 +206,8 @@
 				_ACTION = "init"
 			elseif _OPTIONS["direct"] then
 				_ACTION = "build"
-			elseif _MAIN_SCRIPT and os.isfile(_MAIN_SCRIPT) and p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(_MAIN_SCRIPT) then
-				-- Zero-arg invocation in a directory with `blmake.lua` compiles directly (classic `blmake` UX)
-				_ACTION = "build"
-			elseif p.init then
-				local exeBase = (_PREMAKE_COMMAND and path.getbasename(_PREMAKE_COMMAND):lower()) or ""
-				if _MAIN_SCRIPT and os.isfile(_MAIN_SCRIPT) and exeBase == "blmake" then
-					_ACTION = "build"
-				elseif (_MAIN_SCRIPT and os.isfile(_MAIN_SCRIPT)) or p.init.isInteractiveTerminal() then
-					_ACTION = p.init.detectDefaultBackend()
-					printf("Using default backend '%s'...", _ACTION)
-				end
+			else
+				_OPTIONS["help"] = ""
 			end
 		end
 
@@ -240,6 +231,10 @@
 ---
 
 	function m.runUserScript()
+		if not _ACTION and (_OPTIONS["help"] or _OPTIONS["version"]) and not _OPTIONS["file"] then
+			return
+		end
+
 		local frontendOnly = {
 			init = true, edit = true, build = true, run = true, rebuild = true,
 			gen = true, cmake = true, premake = true, toml = true, align = true, watch = true,

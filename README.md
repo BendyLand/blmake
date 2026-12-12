@@ -23,7 +23,7 @@ Build = {
 
 From that single minimal file (or its declarative `cmake-bns.toml` / `blmake.toml` counterpart), the unified pipeline gives you every workflow in one standalone binary:
 
-1. **Zero-Clutter Direct & Incremental Compilation (`blmake`, `blmake watch`, `blmake run`):**
+1. **Zero-Clutter Direct & Incremental Compilation (`blmake build`, `blmake watch`, `blmake run`):**
    Compile and run immediately without cluttering your repository with generated Makefiles—or opt into 64-bit FNV-1a content-hashed incremental object caching in `.blmake/` via `blmake watch`.
 2. **Native Multi-Config Build Files & IDE Projects (`gmake`, `ninja`, `vs2022`, `xcode4`, `codelite`):**
    Feed `blmake.lua` (or `cmake-bns.toml`) directly in memory into the `cmake-bns` Premake baking engine to generate multi-configuration (`Debug` / `Release`) GNU Makefiles, Ninja files, Visual Studio solutions, or Xcode projects—with zero intermediate files.
@@ -52,7 +52,8 @@ sudo make install   # Optional: installs blmake & cmake-bns to /usr/local/bin
 
 ```text
 # Build, Run & Incremental Cache
-blmake [build]                     Compile project (direct/incremental for blmake.lua, or --backend=...)
+blmake [help] (-h, --help)         Show the help menu (default when invoked with no args)
+blmake build                       Compile project (direct/incremental for blmake.lua, or --backend=...)
 blmake rebuild (-B)                Force a full clean recompile
 blmake run [-- args...]            Compile (if needed) and run executable, forwarding args
 blmake watch [clean|off]           Enable, reset, or disable .blmake/ incremental build cache

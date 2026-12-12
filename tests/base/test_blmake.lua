@@ -243,3 +243,19 @@ Build = {
 		test.isnil(err)
 		test.istrue(table.contains(reloaded.targets[1].libs, "pthread"))
 	end
+
+
+	function suite.cli_noArgsDefaultsToHelpMenu()
+		local prevAction = _ACTION
+		local prevHelp = _OPTIONS["help"]
+
+		_ACTION = nil
+		_OPTIONS["help"] = nil
+		p.main.prepareAction()
+
+		test.isnil(_ACTION)
+		test.isnotnil(_OPTIONS["help"])
+
+		_OPTIONS["help"] = prevHelp
+		p.action.set(prevAction)
+	end
