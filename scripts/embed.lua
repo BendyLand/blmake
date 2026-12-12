@@ -207,6 +207,10 @@
 	local output = buffered.tostring(result)
 
 	local f, err = os.writefile_ifnotequal(output, scriptsFile);
+	if (f < 0) and os.isfile(scriptsFile) then
+		os.remove(scriptsFile)
+		f, err = os.writefile_ifnotequal(output, scriptsFile)
+	end
 	if (f < 0) then
 		error(err, 0)
 	elseif (f > 0) then

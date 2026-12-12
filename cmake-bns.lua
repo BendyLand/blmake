@@ -207,6 +207,33 @@
 	local git_tag = nil
 
 	if premake.action.isConfigurable() then
+		-- Clean up any stray in-tree Makefiles/obj dirs if a previous run generated without `location`
+		if os.isfile(path.join(corePath, "cmake-bns.make")) then
+			os.remove(path.join(corePath, "cmake-bns.make"))
+			if os.isdir(path.join(corePath, "obj")) then os.rmdir(path.join(corePath, "obj")) end
+			for _, sub in ipairs({
+				"contrib/lua", "contrib/luashim", "contrib/zlib",
+				"contrib/libzip", "contrib/curl",
+				"binmodules/example", "binmodules/luasocket",
+			}) do
+				local mf = path.join(corePath, sub, "Makefile")
+				if os.isfile(mf) then os.remove(mf) end
+			end
+			for _, sub in ipairs({
+				"contrib/lua", "contrib/luashim", "contrib/zlib",
+				"contrib/libzip", "contrib/mbedtls", "contrib/curl",
+				"binmodules/example", "binmodules/luasocket",
+			}) do
+				local od = path.join(corePath, sub, "obj")
+				local bd = path.join(corePath, sub, "bin")
+				if os.isdir(od) then os.rmdir(od) end
+				if os.isdir(bd) then os.rmdir(bd) end
+			end
+		end
+
+		-- Ensure embedded Lua scripts (`src/scripts.c`) are always up-to-date before building
+		dofile(path.join(corePath, "scripts/embed.lua"))
+
 		git_tag = retrieve_git_tag() or io.readfile("git-tags.txt")
 
 		if git_tag == "$Format:%(describe:tags=true)$" then
@@ -220,7 +247,7 @@
 
 	solution "cmake-bns"
 		configurations { "Release", "Debug" }
-		location ( _OPTIONS["to"] )
+		location ( _OPTIONS["to"] or "build" )
 
 		multiprocessorcompile "On"
 		warnings "Extra"
@@ -335,20 +362,23 @@
 		filter { "options:lua-src=system" }
 			links { "lua5.3" }
 
-		-- optional 3rd party libraries
+		-- optional 3rd party libraries (curl-lib & mbedtls-lib before zlib-lib for static link order)
+		filter { "options:curl-src=contrib" }
+			includedirs { "contrib/curl/include" }
+			links { "curl-lib" }
+
+		filter { "system:not windows", "system:not macosx", "options:curl-src=contrib" }
+			links       { "mbedtls-lib" }
+
+		filter { "options:curl-src=system" }
+			links { "curl" }
+
 		filter { "options:zlib-src=contrib" }
 			includedirs { "contrib/zlib", "contrib/libzip" }
 			links { "zip-lib", "zlib-lib" }
 
 		filter { "options:zlib-src=system" }
 			links { "zip", "z" }
-
-		filter { "options:curl-src=contrib" }
-			includedirs { "contrib/curl/include" }
-			links { "curl-lib" }
-
-		filter { "options:curl-src=system" }
-			links { "curl" }
 
 		filter "configurations:Debug"
 			targetdir   "bin/debug"
@@ -358,7 +388,12 @@
 		filter "configurations:Release"
 			targetdir   "bin/release"
 
+		filter { "configurations:Release", "system:not windows" }
+			postbuildcommands { "ln -sf bin/release/blmake %{wks.basedir}/blmake" }
+
 		filter "system:not windows"
+			-- Unlink existing binary before linking so self-hosting `./blmake` never hits ETXTBSY ("Text file busy") on Linux
+			prelinkcommands   { "rm -f %{cfg.buildtarget.abspath}" }
 			postbuildcommands { "ln -sf blmake %{cfg.buildtarget.directory}/cmake-bns" }
 
 		filter "system:windows"
@@ -380,12 +415,10 @@
 			defines     { "LUA_USE_POSIX", "LUA_USE_DLOPEN" }
 			links       { "m" }
 			linkoptions { "-rdynamic" }
+			linkgroups  "On"
 
 		filter "system:linux or hurd"
 			links       { "dl", "rt" }
-
-		filter { "system:not windows", "system:not macosx", "options:curl-src=contrib" }
-			links       { "mbedtls-lib" }
 
 		filter "system:macosx"
 			defines     { "LUA_USE_MACOSX" }

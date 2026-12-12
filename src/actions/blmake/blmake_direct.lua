@@ -611,6 +611,9 @@
 
 						print(fullCmd)
 						print("")
+						if not os.ishost("windows") and os.isfile(outAbs) then
+							os.remove(outAbs)
+						end
 						if not executeShellInDir(workDir, fullCmd) then
 							return false
 						end
@@ -731,6 +734,9 @@
 								return false
 							end
 
+							if not os.ishost("windows") and os.isfile(outAbs) then
+								os.remove(outAbs)
+							end
 							if not executeShellInDir(workDir, linkCmd) then
 								return false
 							end
@@ -828,6 +834,7 @@
 			io.stderr:write("Failed to create incremental build directory: " .. tostring(err) .. "\n")
 			return false
 		end
+		io.writefile(path.join(workDir, direct.WATCHER_DIR, "enabled"), "1\n")
 		printf("Incremental builds enabled (%s/).", direct.WATCHER_DIR)
 		return true
 	end
@@ -879,10 +886,16 @@
 
 		local stateDir = path.join(workDir, direct.WATCHER_DIR)
 		if os.isdir(stateDir) then
-			local hadObjs = os.isdir(path.join(stateDir, "obj")) or os.isfile(path.join(stateDir, "hashes.txt"))
-			direct.cleanWatcherCache(workDir)
-			if hadObjs then
-				printf("Cleaned incremental cache (%s/)", direct.WATCHER_DIR)
+			if os.isfile(path.join(stateDir, "enabled")) then
+				local hadObjs = os.isdir(path.join(stateDir, "obj")) or os.isfile(path.join(stateDir, "hashes.txt"))
+				direct.cleanWatcherCache(workDir)
+				if hadObjs then
+					printf("Cleaned incremental cache (%s/)", direct.WATCHER_DIR)
+					removed = true
+				end
+			else
+				os.rmdir(stateDir)
+				printf("Cleaned build cache (%s/)", direct.WATCHER_DIR)
 				removed = true
 			end
 		end

@@ -1110,7 +1110,9 @@
 			local cfgArg = chosenCfg and chosenCfg.shortname and (" config=" .. chosenCfg.shortname) or ""
 			local tgtArg = (requestedTarget and targetPrj) and (" " .. targetPrj.name) or ""
 			local rebArg = forceRebuild and " -B" or ""
-			buildCmd = string.format("%s%s -C %s%s%s", makeBin, rebArg, quoteShell(buildLocation), cfgArg, tgtArg)
+			local jobs = (not opts.commandRunner and os.getnumcpus and os.getnumcpus() or 0)
+			local jobsArg = (jobs and jobs > 1) and string.format(" -j%d", jobs) or ""
+			buildCmd = string.format("%s%s%s -C %s%s%s", makeBin, jobsArg, rebArg, quoteShell(buildLocation), cfgArg, tgtArg)
 		elseif backend == "ninja" then
 			if forceRebuild and not opts.commandRunner then
 				os.execute(string.format("ninja -C %s -t clean >/dev/null 2>&1", quoteShell(buildLocation)))
