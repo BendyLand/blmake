@@ -67,12 +67,12 @@ BEGIN
     BEGIN
         BLOCK "040904E4"
         BEGIN
-            VALUE "CompanyName", "Jess Perkins and the Premake Project"
-            VALUE "FileDescription", "cmake-bns"
+            VALUE "CompanyName", "BendyLand / Premake Contributors"
+            VALUE "FileDescription", "blmake — Unified C/C++ Build Tool & Build Generator"
             VALUE "FileVersion", PREMAKE_VERSION
             VALUE "LegalCopyright", PREMAKE_COPYRIGHT
-            VALUE "OriginalFilename", "cmake-bns.exe"
-            VALUE "ProductName", "cmake-bns"
+            VALUE "OriginalFilename", "blmake.exe"
+            VALUE "ProductName", "blmake"
             VALUE "ProductVersion", PREMAKE_VERSION
         END
     END

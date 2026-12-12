@@ -93,7 +93,7 @@
 
 
 		-- see more
-		printf("For additional information, see https://premake.github.io")
+		printf("See README.md or LICENSE.txt for full documentation (upstream Premake docs: https://premake.github.io)")
 
 	end
 

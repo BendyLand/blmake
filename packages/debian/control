@@ -1,19 +1,16 @@
-Source: cmake-bns
-Section: contrib/devel
+Source: blmake
+Section: devel
 Priority: optional
-Maintainer: Ryan Mulder <rjmyst3@gmail.com>
+Maintainer: BendyLand <noreply@github.com>
 Build-Depends: debhelper (>= 13)
-Standards-Version: 3.7.3
-Homepage: https://premake.github.io/
+Standards-Version: 4.6.2
+Homepage: https://github.com/BendyLand/blmake
 
-Package: premake
+Package: blmake
 Architecture: any
-Depends: ${shlibs:Depends}
-Description: Build Script Generator
- Premake allows you to manage your project configuration in one
- place and still support those pesky IDE-addicted Windows coders
- and/or cranky Linux command-line junkies. It allows you to generate
- project files for tools that you do not own. It saves the time that
- would otherwise be spent manually keeping several different toolsets
- in sync. And it provides an easy upgrade path as new versions of your
- favorite tools are released.
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Unified C/C++ Build Tool and Multi-Backend Build Generator
+ blmake combines a minimal Lua/TOML project configuration and content-hashed
+ direct/incremental C/C++ compiler with CMakeLists.txt, premake5.lua, and
+ compile_commands.json exporters plus native GNU Make, Ninja, Visual Studio,
+ Xcode, and CodeLite build-system generation (built on Premake 5).

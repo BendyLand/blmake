@@ -37,7 +37,8 @@ install: build
 	dh_prep
 	dh_installdirs
 
-	cp $(CURDIR)/bin/release/cmake-bns $(CURDIR)/debian/premake/usr/bin
+	cp $(CURDIR)/bin/release/blmake $(CURDIR)/debian/blmake/usr/bin/blmake
+	ln -sf blmake $(CURDIR)/debian/blmake/usr/bin/cmake-bns
 
 binary-indep: build install
 

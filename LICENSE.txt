@@ -1,3 +1,4 @@
+Copyright (c) 2024-2026 BendyLand and contributors.
 Copyright (c) 2003-2026 Jess Perkins and individual contributors.
 All rights reserved.
 
@@ -11,8 +12,8 @@ are permitted provided that the following conditions are met:
      this list of conditions and the following disclaimer in the documentation
      and/or other materials provided with the distribution.
 
-  3. Neither the name of Premake nor the names of its contributors may be
-     used to endorse or promote products derived from this software without
+  3. Neither the name of blmake, Premake, nor the names of its contributors may
+     be used to endorse or promote products derived from this software without
      specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
@@ -25,3 +26,29 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-------------------------------------------------------------------------------
+BUNDLED THIRD-PARTY COMPONENT LICENSES
+-------------------------------------------------------------------------------
+
+This repository bundles the following open-source libraries under `contrib/`
+and `binmodules/`, each governed by its own permissive or dual open-source
+license inside its respective directory:
+
+  * Lua 5.3 (`contrib/lua/`)
+    Copyright (C) 1994-2020 Lua.org, PUC-Rio — MIT License (`contrib/lua/README`)
+
+  * zlib (`contrib/zlib/`)
+    Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler — Zlib License (`contrib/zlib/README`)
+
+  * libzip (`contrib/libzip/`)
+    Copyright (C) 1999-2019 Dieter Baron and Thomas Klausner — BSD 3-Clause License (`contrib/libzip/LICENSE`)
+
+  * libcurl (`contrib/curl/`)
+    Copyright (C) 1996-2024 Daniel Stenberg and contributors — curl License (`contrib/curl/COPYING`)
+
+  * Mbed TLS (`contrib/mbedtls/`)
+    Copyright The Mbed TLS Contributors — Apache License 2.0 or GPL-2.0-or-later (`contrib/mbedtls/LICENSE`)
+
+  * LuaSocket (`binmodules/luasocket/`)
+    Copyright (C) 2004-2013 Diego Nehab — MIT License (`binmodules/luasocket/LICENSE`)

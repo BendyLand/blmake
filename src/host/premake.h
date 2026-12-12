@@ -22,8 +22,8 @@
 # define PREMAKE_VERSION "5.0.1-dev"
 #endif
 
-#define PREMAKE_COPYRIGHT      "Copyright (C) 2002-2026 Jess Perkins and the Premake Project"
-#define PREMAKE_PROJECT_URL    "https://github.com/premake/premake-core/wiki"
+#define PREMAKE_COPYRIGHT      "Copyright (C) 2024-2026 BendyLand; Copyright (C) 2002-2026 Jess Perkins and the Premake Project"
+#define PREMAKE_PROJECT_URL    "https://github.com/BendyLand/blmake"
 
 #if defined(__linux__)
 #define PLATFORM_LINUX    (1)

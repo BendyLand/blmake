@@ -1,126 +1,91 @@
-PREMAKE BUILD INSTRUCTIONS
+BLMAKE BUILD INSTRUCTIONS
 
- Premake is written in a mix of C and Lua. A small host executable,
- written in C, launches the app and prepares the environment, at which
- point control is handed off to a Lua script. Almost all of Premake is
- written in Lua scripts, which allow it to be easily extended and
- customized. The catch is that it is slightly more complicated to build
- it than your typical C/C++ application.
-
- If you find all of this very confusing and need some help, visit the
- Premake website for help and community links. We will be glad to help!
+ `blmake` is written in C and Lua. A native C host (`src/host/*.c`) embeds the
+ Lua 5.3 runtime (`contrib/lua/`) and supporting libraries (`contrib/zlib`,
+ `contrib/libzip`, `contrib/curl`, `contrib/mbedtls`), while the declarative
+ `blmake.lua` / `cmake-bns.toml` front-ends, direct/incremental compiler,
+ CMake/Premake exporters, project scanners, and Premake 5 build-generation
+ backends live in Lua scripts (`src/` and `modules/`) compiled into a single
+ standalone binary via `src/scripts.c`.
 
 
-BUILDING FROM A SOURCE PACKAGE
+QUICK BUILD (LINUX / MACOS / BSD)
 
- If you downloaded a source code package (as opposed to pulling the sources
- directory from the repository) you will find project files for all of the
- officially supported toolsets in the build/ folder. Build the release
- configuration and you will be ready to go. For makefiles:
+ From the repository root, run:
 
-    $ cd build/gmake.unix
-    $ make config=release
+    $ make
 
- The binaries will be placed in the ./bin/release directory.
-
-
-BUILDING FROM THE REPOSITORY
-
- If you have pulled sources from the Premake source repository, you can
- use `Bootstrap.sh` or `Bootstrap.bat` to generate your first premake executable:
-
- On Windows:
-
-    $ ./Bootstrap.bat
-
- On other platforms:
+ Or invoke the bootstrap script directly:
 
     $ ./Bootstrap.sh
 
-Alternatively, you may call the Makefile directly:
+ Both commands compile a temporary bootstrap binary (`build/bootstrap/premake_bootstrap`),
+ embed all Lua scripts into `src/scripts.c`, generate native Makefiles under
+ `build/bootstrap/`, and compile the standalone release executable at:
 
-    $ make -f Bootstrap.mak HOST_PLATFORM
+    bin/release/blmake      (with a `bin/release/cmake-bns` compatibility symlink
+                             and `./blmake` convenience symlink at the repo root)
 
- Where HOST_PLATFORM can be osx or linux.
+ To install `blmake` (and `cmake-bns`) to `/usr/local/bin` (override with `PREFIX=...`):
 
- The target architecture for the Makefile defaults to x86. If you are building
- for something else you can set PLATFORM explicitly e.g. for Apple Silicon:
-
-    $ make -f Bootstrap.mak osx PLATFORM=ARM64
-
- On Windows with Visual Studio use nmake:
-
-    $ nmake -f Bootstrap.mak windows
-
- Or on Windows with MinGW use mingw32-make:
-
-    $ CC=mingw32-gcc mingw32-make -f Bootstrap.mak mingw
-
- If your toolset is not supported by the bootstrap Makefile, you will need
- to embed the scripts into a C source file so they may be built into the
- executable, and also generate the project files for your chosen toolset. In
- order do either of these things, you will need a working Premake executable.
-
- The easiest way to get an executable is to download one of the prebuilt
- binaries from the project website. If that isn't possible, or if not binary
- is provided for your platform, you can build from a source package as
- described above, as they also include pre-generated project files.
-
- Once you have a working Premake available, you can generate the project
- files for your toolset by running a command like the following in the
- top-level Premake directory:
-
-    $ cmake-bns gmake  # for makefiles
-    $ cmake-bns vs2012 # for a Visual Studio 2012 solution
-    $ cmake-bns --help # to see a list of supported toolsets
-
- If this is the first time you have built Premake, or if you have made
- changes to the Lua scripts, you should prepare them to be embedded into the
- Premake executable.
-
-    $ cmake-bns embed
-
- This creates a C file (at src/host/scripts.c) which contains all of the
- Lua scripts as static string buffers. These then get compiled into the
- executable, which is how we get away with shipping a single file instead
- of a whole bunch of scripts.
-
- You should now have a solution/makefile/workspace in the top-level folder,
- which you can go ahead and build.
+    $ sudo make install
 
 
-RUNNING THE TESTS
+BUILDING ON WINDOWS
 
- Once you have built an executable, you can verify it by running Premake's
- unit test suites. From the top-level Premake folder, run:
+ From a Visual Studio Developer Command Prompt:
 
-    $ bin/release/cmake-bns test
+    > Bootstrap.bat
+
+ Or explicitly via `Bootstrap.mak`:
+
+    > nmake -f Bootstrap.mak windows-msbuild PLATFORM=x64
+
+ Or with MinGW:
+
+    > CC=gcc mingw32-make -f Bootstrap.mak mingw PLATFORM=x64
+
+ The resulting executable is written to `bin\release\blmake.exe` (alongside
+ `bin\release\cmake-bns.exe`).
 
 
-RUNTIME SCRIPT LOADING
+SELF-HOSTING & INCREMENTAL DEVELOPMENT
 
- If you are modifying or extending Premake, you can skip the embedding
- and compilation steps and run the scripts directly from the disk. This
- removes the build from the change-build-test cycle and really speeds up
- development.
+ Once `bin/release/blmake` has been bootstrapped once, `blmake` can rebuild
+ its own codebase directly:
 
- If you are running Premake from the top of its own source tree (where its
- cmake-bns.lua is located) you will get this behavior automatically. If you
- are running Premake from some other location, use the --scripts option to
- provide the path to that top-level folder:
+    $ ./blmake build
 
-    $ bin/release/cmake-bns --scripts=../path/to/premake test
+ `./blmake build` evaluates `cmake-bns.lua`, automatically re-embeds any
+ modified `.lua` scripts into `src/scripts.c` (via `scripts/embed.lua`),
+ generates build files inside `build/`, and compiles/links `bin/release/blmake`
+ in parallel.
 
- If you find yourself doing this repeatedly, or if you want Premake to be
- able to find other, custom scripts, you can also set a search path with the
- PREMAKE_PATH environment variable. Set it just like you would set your
- system PATH variable.
+ You can also re-embed Lua scripts manually at any time:
 
-BUILDING deb BINARY PACKAGE
+    $ ./blmake --file=cmake-bns.lua embed
 
- 0. sudo apt install devscripts
- 1. bootstrap the premake
- 2. ./bin/release/cmake-bns gmake
- 3. cp ./packages/debian ./debian
- 4. debuild --no-lintian --no-sign
- 5. the built package should appear in the parent dir.
+
+RUNTIME SCRIPT LOADING (FAST LUA ITERATION)
+
+ When iterating on Lua files under `src/` or `modules/`, you can test changes
+ immediately from disk without re-embedding or recompiling by passing
+ `--scripts=.`:
+
+    $ ./bin/release/blmake --scripts=. <subcommand> [options]
+
+
+RUNNING THE AUTOMATED TEST SUITE
+
+ Run the full 2,960+ test suite via `make`:
+
+    $ make test
+
+ Or directly through the `blmake` executable:
+
+    $ ./blmake --file=cmake-bns.lua --scripts=. test   # test disk scripts
+    $ ./blmake --file=cmake-bns.lua test               # test embedded binary
+
+ To run a single test suite (for example, `base_blmake` or `base_init_wizard`):
+
+    $ ./blmake --file=cmake-bns.lua --scripts=. --test-only=base_blmake test
