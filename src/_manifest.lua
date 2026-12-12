@@ -79,5 +79,11 @@
 		"actions/init/init_edit.lua",
 		"actions/init/_init.lua",
 
+		-- Unified blmake declarative Lua schema, direct/incremental compiler & CMake/Premake exporters
+		"actions/blmake/blmake_schema.lua",
+		"actions/blmake/blmake_cmake.lua",
+		"actions/blmake/blmake_direct.lua",
+		"actions/blmake/_blmake.lua",
+
 		"_premake_init.lua",
 	}

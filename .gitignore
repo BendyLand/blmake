@@ -16,6 +16,9 @@ src/scripts.c
 **.vlstatus
 
 Makefile
+!/Makefile
+/blmake
+.blmake/
 *.make
 *.xcodeproj
 *.xcworkspace
@@ -54,4 +57,5 @@ plan.txt
 ex*.toml
 FRONTEND_PLAN.md
 EXAMPLE_CONFIG.lua
+/idea.txt
 

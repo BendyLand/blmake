@@ -19,8 +19,19 @@
 	_ACTION = nil
 	_ARGS = {}
 
-	for i, arg in ipairs(_ARGV) do
-		if not arg:startswith("/") and not arg:startswith("--") then
+	local SHORT_FLAGS = {
+		["-h"] = true,
+		["-v"] = true,
+		["-V"] = true,
+		["-f"] = true,
+		["-B"] = true,
+	}
+
+	for _, arg in ipairs(_ARGV) do
+		if arg == "--" then
+			break
+		end
+		if not arg:startswith("/") and not arg:startswith("--") and not SHORT_FLAGS[arg] then
 			if not _ACTION then
 				_ACTION = arg
 			else

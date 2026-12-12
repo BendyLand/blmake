@@ -4,8 +4,8 @@
 -- Copyright (c) 2002-2024 Jess Perkins and the Premake project
 --
 
-	local shorthelp     = "Type 'cmake-bns --help' for help"
-	local versionhelp   = "cmake-bns (Premake Build Script Generator) %s"
+	local shorthelp     = "Type 'blmake --help' for help"
+	local versionhelp   = "blmake (unified blmake + cmake-bns build tool & generator) %s"
 	local startTime     = os.clock()
 
 -- set main globals.
@@ -156,7 +156,7 @@
 ---
 
 	function m.locateUserScript()
-		local defaults = { "cmake-bns.toml", "premake.toml", "cmake-bns.lua", "premake5.lua", "premake4.lua" }
+		local defaults = { "blmake.lua", "blmake.toml", "cmake-bns.toml", "premake.toml", "cmake-bns.lua", "premake5.lua", "premake4.lua" }
 		for i = 1, #defaults do
 			if os.isfile(defaults[i]) then
 				_MAIN_SCRIPT = defaults[i]
@@ -165,7 +165,7 @@
 		end
 
 		if not _MAIN_SCRIPT then
-			_MAIN_SCRIPT = defaults[1]
+			_MAIN_SCRIPT = "cmake-bns.toml"
 		end
 
 		if _OPTIONS.file then
@@ -190,14 +190,30 @@
 			end
 		end
 
+		-- Support `blmake help` as a plain subcommand as well as `--help` / `-h`
+		if _ACTION and _ACTION:lower() == "help" then
+			_ACTION = nil
+			_OPTIONS["help"] = ""
+		end
+
 		-- Infer action when invoked with front-end flags or zero arguments
 		if not _ACTION and not _OPTIONS["help"] and not _OPTIONS["version"] and not _OPTIONS["interactive"] then
-			if _OPTIONS["edit"] or _OPTIONS["open-editor"] then
+			if _OPTIONS["rebuild"] then
+				_ACTION = "rebuild"
+			elseif _OPTIONS["edit"] or _OPTIONS["open-editor"] then
 				_ACTION = "edit"
 			elseif _OPTIONS["init"] or _OPTIONS["blank"] or _OPTIONS["import"] or _OPTIONS["auto"] or _OPTIONS["from"] then
 				_ACTION = "init"
+			elseif _OPTIONS["direct"] then
+				_ACTION = "build"
+			elseif _MAIN_SCRIPT and os.isfile(_MAIN_SCRIPT) and p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(_MAIN_SCRIPT) then
+				-- Zero-arg invocation in a directory with `blmake.lua` compiles directly (classic `blmake` UX)
+				_ACTION = "build"
 			elseif p.init then
-				if (_MAIN_SCRIPT and os.isfile(_MAIN_SCRIPT)) or p.init.isInteractiveTerminal() then
+				local exeBase = (_PREMAKE_COMMAND and path.getbasename(_PREMAKE_COMMAND):lower()) or ""
+				if _MAIN_SCRIPT and os.isfile(_MAIN_SCRIPT) and exeBase == "blmake" then
+					_ACTION = "build"
+				elseif (_MAIN_SCRIPT and os.isfile(_MAIN_SCRIPT)) or p.init.isInteractiveTerminal() then
 					_ACTION = p.init.detectDefaultBackend()
 					printf("Using default backend '%s'...", _ACTION)
 				end
@@ -224,7 +240,11 @@
 ---
 
 	function m.runUserScript()
-		if _ACTION == "init" or _ACTION == "edit" or _ACTION == "build" or _ACTION == "run" then
+		local frontendOnly = {
+			init = true, edit = true, build = true, run = true, rebuild = true,
+			gen = true, cmake = true, premake = true, toml = true, align = true, watch = true,
+		}
+		if _ACTION and frontendOnly[_ACTION] then
 			return
 		end
 
@@ -232,15 +252,19 @@
 
 		-- Support `--from=FILE` directly alongside any configurable backend action
 		if configurable and _OPTIONS["from"] and _OPTIONS["from"] ~= "" then
-			local srcToml = path.getabsolute(_OPTIONS["from"])
-			_MAIN_SCRIPT = srcToml
-			_MAIN_SCRIPT_DIR = path.getdirectory(srcToml)
+			local srcFile = path.getabsolute(_OPTIONS["from"])
+			_MAIN_SCRIPT = srcFile
+			_MAIN_SCRIPT_DIR = path.getdirectory(srcFile)
 			if _OPTIONS["emit-lua"] then
-				if not p.init.generateFromToml(srcToml, { skipBackend = true }) then
+				if not p.init.generateFromToml(srcFile, { skipBackend = true }) then
 					os.exit(1)
 				end
 			end
-			if not p.init.applyTomlToBackend(srcToml) then
+			if p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(srcFile) then
+				if not p.blmake.applyToBackend(srcFile) then
+					os.exit(1)
+				end
+			elseif not p.init.applyTomlToBackend(srcFile) then
 				os.exit(1)
 			end
 			return
@@ -261,10 +285,21 @@
 			end
 		end
 
-		-- Parse cmake-bns.toml (or any --file=*.toml) directly and populate Premake's backend in memory
+		-- Parse cmake-bns.toml / blmake.toml directly and populate Premake's backend in memory
 		if _MAIN_SCRIPT and path.hasextension(_MAIN_SCRIPT, ".toml") and os.isfile(_MAIN_SCRIPT) then
 			if configurable then
 				local ok = p.init.applyTomlToBackend(_MAIN_SCRIPT)
+				if not ok then
+					os.exit(1)
+				end
+			end
+			return
+		end
+
+		-- Parse declarative `blmake.lua` (`Build = { ... }`) directly and populate Premake's backend in memory
+		if _MAIN_SCRIPT and os.isfile(_MAIN_SCRIPT) and p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(_MAIN_SCRIPT) then
+			if configurable then
+				local ok = p.blmake.applyToBackend(_MAIN_SCRIPT)
 				if not ok then
 					os.exit(1)
 				end
@@ -439,7 +474,7 @@
 
 		if (_OPTIONS["help"]) then
 			p.showhelp()
-			os.exit(1)
+			os.exit(0)
 		end
 
 		-- Validate the command-line arguments. This has to happen after the
@@ -464,7 +499,7 @@
 			end
 
 			if p.action.isConfigurable() and not os.isfile(_MAIN_SCRIPT) then
-				print(string.format("No configuration (%s) found! Run 'cmake-bns init' to create one.", path.getname(_MAIN_SCRIPT)))
+				print(string.format("No configuration (%s) found! Run 'blmake gen' or 'blmake init' to create one.", path.getname(_MAIN_SCRIPT)))
 				os.exit(1)
 			end
 		end

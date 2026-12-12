@@ -307,7 +307,7 @@
 			consumewinrtextension "false"
 
 	project "cmake-bns"
-		targetname  "cmake-bns"
+		targetname  "blmake"
 		language    "C"
 		kind        "ConsoleApp"
 
@@ -357,6 +357,12 @@
 
 		filter "configurations:Release"
 			targetdir   "bin/release"
+
+		filter "system:not windows"
+			postbuildcommands { "ln -sf blmake %{cfg.buildtarget.directory}/cmake-bns" }
+
+		filter "system:windows"
+			postbuildcommands { "{COPYFILE} %{cfg.buildtarget.abspath} %{cfg.buildtarget.directory}/cmake-bns.exe" }
 
 		filter "system:windows"
 			links       { "ole32", "ws2_32", "advapi32", "version", "user32" }

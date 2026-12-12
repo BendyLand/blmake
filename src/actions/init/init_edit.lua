@@ -992,15 +992,23 @@
 
 		local tomlPath = opts.configPath
 		if not tomlPath then
-			if not opts.workDir and _OPTIONS["file"] and path.hasextension(_OPTIONS["file"], ".toml") then
+			if not opts.workDir and _OPTIONS["file"] and (path.hasextension(_OPTIONS["file"], ".toml") or (p.blmake and p.blmake.schema.isBlmakeScript(_OPTIONS["file"]))) then
 				tomlPath = path.getabsolute(_OPTIONS["file"])
 			else
-				local primary = path.join(workDir, "cmake-bns.toml")
-				local legacy  = path.join(workDir, "premake.toml")
-				if os.isfile(primary) or not os.isfile(legacy) then
+				local primary   = path.join(workDir, "cmake-bns.toml")
+				local blToml    = path.join(workDir, "blmake.toml")
+				local legacy    = path.join(workDir, "premake.toml")
+				local blmakeLua = path.join(workDir, "blmake.lua")
+				if os.isfile(primary) then
 					tomlPath = primary
-				else
+				elseif os.isfile(blToml) then
+					tomlPath = blToml
+				elseif os.isfile(legacy) then
 					tomlPath = legacy
+				elseif os.isfile(blmakeLua) then
+					tomlPath = blmakeLua
+				else
+					tomlPath = primary
 				end
 			end
 		else
@@ -1008,18 +1016,30 @@
 		end
 
 		local relToml = path.getrelative(workDir, tomlPath)
+		local isBlmakeLua = path.hasextension(tomlPath, ".lua")
 		local doc = nil
 
 		if os.isfile(tomlPath) then
-			local raw = io.readfile(tomlPath) or ""
-			local parsed, parseErr = p.toml.parse(raw)
-			if not parsed then
-				term.pushColor(term.errorColor)
-				printf("TOML syntax error in '%s': %s", relToml, tostring(parseErr))
-				term.popColor()
-				return false
+			if isBlmakeLua and p.blmake and p.blmake.schema then
+				local st, loadErr = p.blmake.schema.loadState(tomlPath)
+				if not st then
+					term.pushColor(term.errorColor)
+					printf("Error in '%s': %s", relToml, tostring(loadErr))
+					term.popColor()
+					return false
+				end
+				doc = edit.stateToModel(st)
+			else
+				local raw = io.readfile(tomlPath) or ""
+				local parsed, parseErr = p.toml.parse(raw)
+				if not parsed then
+					term.pushColor(term.errorColor)
+					printf("TOML syntax error in '%s': %s", relToml, tostring(parseErr))
+					term.popColor()
+					return false
+				end
+				doc = edit.tomlToModel(parsed)
 			end
-			doc = edit.tomlToModel(parsed)
 		else
 			if not opts.autoCreate then
 				if not askBool(string.format("'%s' does not exist yet. Initialize from current directory and edit?", relToml), true, reader) then
@@ -1141,8 +1161,10 @@
 					end
 					term.popColor()
 				else
-					local outToml = steps.renderUnifiedConfig(finalState)
-					local okWrite, writeErr = io.writefile(tomlPath, outToml)
+					local outContent = (isBlmakeLua and p.blmake and p.blmake.schema)
+						and p.blmake.schema.renderFromState(finalState, "full", { workDir = workDir })
+						or steps.renderUnifiedConfig(finalState)
+					local okWrite, writeErr = io.writefile(tomlPath, outContent)
 					if not okWrite then
 						p.error("Failed to write '%s': %s", tomlPath, tostring(writeErr))
 						return false

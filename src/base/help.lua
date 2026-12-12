@@ -8,12 +8,25 @@
 	function premake.showhelp()
 
 		-- display the basic usage
-		printf("cmake-bns %s, a build script generator", _PREMAKE_VERSION)
-		printf(_PREMAKE_COPYRIGHT)
-		printf("%s %s", _VERSION, _COPYRIGHT)
-		if _UTF8_ENABLED then printf("UTF-8 support enabled") end
+		printf("blmake %s — Unified C/C++ Build Tool & Multi-Backend Build Generator", _PREMAKE_VERSION)
+		printf("Combines declarative blmake.lua & cmake-bns.toml configs with direct/incremental")
+		printf("builds, CMake/Premake/LSP export, and native Make/Ninja/VS/Xcode project generation.")
 		printf("")
-		printf("Usage: cmake-bns [options] action [arguments]")
+		printf("QUICK WORKFLOWS")
+		printf("  blmake [build]                  Compile project (direct/incremental or native backend)")
+		printf("  blmake rebuild (-B)             Force a full clean recompile")
+		printf("  blmake run [-- args...]         Build (if needed) and run executable")
+		printf("  blmake watch [clean|off]        Manage .blmake/ incremental object cache")
+		printf("  blmake gen [tier] [-f]          Generate blmake.lua (full, build, simple, tiny, test)")
+		printf("  blmake init [--blank|--import]  Guided $EDITOR wizard or existing build importer (TOML)")
+		printf("  blmake edit                     Interactively edit blmake.lua or cmake-bns.toml")
+		printf("  blmake cmake / premake / toml   Export CMakeLists.txt, premake5.lua, or cmake-bns.toml")
+		printf("  blmake compdb (or clangd)       Generate compile_commands.json for LSP autocomplete")
+		printf("  blmake gmake / ninja / vs2022   Generate native Makefiles, Ninja, VS, or Xcode projects")
+		printf("  blmake align [file]             Align inline '--' comments in blmake.lua")
+		printf("  blmake clean                    Remove built binaries and build caches")
+		printf("")
+		printf("Usage: blmake [options] [action] [arguments]")
 		printf("")
 
 		-- filter all options by category.

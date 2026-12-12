@@ -28,6 +28,7 @@ return {
 	"base/test_json.lua",
 	"base/test_toml.lua",
 	"base/test_init_wizard.lua",
+	"base/test_blmake.lua",
 
 	-- Workspace object tests
 	"workspace/test_eachconfig.lua",

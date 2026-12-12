@@ -93,6 +93,7 @@
 		["msvc"]             = "vs2022",
 		["visualstudio"]     = "vs2022",
 		["cc"]               = "compilecommands",
+		["compdb"]           = "compilecommands",
 		["clangd"]           = "compilecommands",
 		["compile_commands"] = "compilecommands",
 		["compile-commands"] = "compilecommands",
@@ -490,6 +491,12 @@
 				restoreGlobals()
 				return false, string.format("Failed to apply '%s'.", failName)
 			end
+		elseif p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(_MAIN_SCRIPT) then
+			if not p.blmake.applyToBackend(_MAIN_SCRIPT) then
+				local failName = path.getname(_MAIN_SCRIPT)
+				restoreGlobals()
+				return false, string.format("Failed to apply '%s'.", failName)
+			end
 		else
 			local prevDir = os.getcwd()
 			os.chdir(_MAIN_SCRIPT_DIR)
@@ -770,9 +777,20 @@
 ---
 	function init.generateFromToml(tomlPath, opts)
 		opts = opts or {}
-		local state, absToml = init.loadTomlState(tomlPath)
-		if not state then
-			return false
+		local state, absToml
+		if p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(tomlPath) then
+			local cfgOrErr
+			state, cfgOrErr = p.blmake.schema.loadState(tomlPath)
+			if not state then
+				io.stderr:write(tostring(cfgOrErr) .. "\n")
+				return false
+			end
+			absToml = path.getabsolute(tomlPath)
+		else
+			state, absToml = init.loadTomlState(tomlPath)
+			if not state then
+				return false
+			end
 		end
 
 		local outDir = opts.workDir and path.getabsolute(opts.workDir) or path.getdirectory(absToml)
@@ -939,17 +957,57 @@
 		opts = opts or {}
 		local workDir = path.getabsolute(opts.workDir or os.getcwd())
 		local configPath = opts.configPath
+		local forceRebuild = opts.forceRebuild or (_OPTIONS["rebuild"] ~= nil)
+
+		-- Collect forwarded runtime CLI arguments (`blmake run -- arg1 arg2` or `blmake run arg1 arg2`)
+		local runArgs = {}
+		if opts.runArgs then
+			for _, a in ipairs(opts.runArgs) do table.insert(runArgs, a) end
+		else
+			if _ARGS then
+				for _, a in ipairs(_ARGS) do table.insert(runArgs, a) end
+			end
+			if _PASSTHROUGH_ARGS then
+				for _, a in ipairs(_PASSTHROUGH_ARGS) do table.insert(runArgs, a) end
+			end
+		end
 
 		if not configPath then
 			if not opts.workDir and _OPTIONS["file"] and _OPTIONS["file"] ~= "" then
 				configPath = path.getabsolute(_OPTIONS["file"])
 			else
-				for _, cand in ipairs({ "cmake-bns.toml", "premake.toml", "cmake-bns.lua", "premake5.lua", "premake4.lua" }) do
+				local searchList = (p.blmake and p.blmake.CONFIG_SEARCH_ORDER)
+					or { "blmake.lua", "blmake.toml", "cmake-bns.toml", "premake.toml", "cmake-bns.lua", "premake5.lua", "premake4.lua" }
+				for _, cand in ipairs(searchList) do
 					local full = path.join(workDir, cand)
 					if os.isfile(full) then
 						configPath = full
 						break
 					end
+				end
+			end
+		end
+
+		-- Fast zero-clutter direct/incremental compiler path for `blmake.lua` (unless `--backend` is requested)
+		if configPath and os.isfile(configPath) and p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(configPath) then
+			local blCfg, blErr = p.blmake.schema.loadConfig(configPath)
+			if not blCfg then
+				io.stderr:write(tostring(blErr) .. "\n")
+				return false
+			end
+			if not opts.commandRunner and p.blmake.shouldUseDirectCompiler(blCfg, opts) then
+				if opts.alsoRun then
+					return p.blmake.direct.runProject(blCfg, runArgs, {
+						forceRebuild = forceRebuild,
+						target       = opts.target or _OPTIONS["target"],
+						mode         = opts.mode or _OPTIONS["mode"],
+					})
+				else
+					return p.blmake.direct.executeBuild(blCfg, {
+						forceRebuild = forceRebuild,
+						target       = opts.target or _OPTIONS["target"],
+						mode         = opts.mode or _OPTIONS["mode"],
+					})
 				end
 			end
 		end
@@ -1051,8 +1109,12 @@
 				or "make"
 			local cfgArg = chosenCfg and chosenCfg.shortname and (" config=" .. chosenCfg.shortname) or ""
 			local tgtArg = (requestedTarget and targetPrj) and (" " .. targetPrj.name) or ""
-			buildCmd = string.format("%s -C %s%s%s", makeBin, quoteShell(buildLocation), cfgArg, tgtArg)
+			local rebArg = forceRebuild and " -B" or ""
+			buildCmd = string.format("%s%s -C %s%s%s", makeBin, rebArg, quoteShell(buildLocation), cfgArg, tgtArg)
 		elseif backend == "ninja" then
+			if forceRebuild and not opts.commandRunner then
+				os.execute(string.format("ninja -C %s -t clean >/dev/null 2>&1", quoteShell(buildLocation)))
+			end
 			local tgtArg = (requestedTarget and targetPrj) and (" " .. targetPrj.name) or ""
 			buildCmd = string.format("ninja -C %s%s", quoteShell(buildLocation), tgtArg)
 		elseif backend:sub(1, 2) == "vs" then
@@ -1088,7 +1150,11 @@
 				return false
 			end
 
-			local runCmd = quoteShell(exePath)
+			local runParts = { quoteShell(exePath) }
+			for _, ra in ipairs(runArgs) do
+				table.insert(runParts, quoteShell(ra))
+			end
+			local runCmd = table.concat(runParts, " ")
 			printf("Running %s...", path.getrelative(workDir, exePath))
 			if opts.commandRunner then
 				return opts.commandRunner(runCmd, exePath)

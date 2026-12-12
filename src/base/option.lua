@@ -36,24 +36,43 @@
 
 --
 -- Process the raw command line arguments from _ARGV to populate
--- the _OPTIONS table
+-- the _OPTIONS table (stopping at `--` passthrough separator).
 --
 
-	for i, arg in ipairs(_ARGV) do
-		local key, value
-		local i = arg:find("=", 1, true)
-		if i then
-			key = arg:sub(1, i - 1)
-			value = arg:sub(i + 1)
-		else
-			key = arg
-			value = ""
-		end
+	_PASSTHROUGH_ARGS = {}
 
-		if key:startswith("/") then
-			_OPTIONS[key:sub(2)] = value
-		elseif key:startswith("--") then
-			_OPTIONS[key:sub(3)] = value
+	local SHORT_FLAG_MAP = {
+		["-h"] = "help",
+		["-v"] = "version",
+		["-V"] = "version",
+		["-f"] = "force",
+		["-B"] = "rebuild",
+	}
+
+	local passthrough = false
+	for _, arg in ipairs(_ARGV) do
+		if passthrough then
+			table.insert(_PASSTHROUGH_ARGS, arg)
+		elseif arg == "--" then
+			passthrough = true
+		elseif SHORT_FLAG_MAP[arg] then
+			_OPTIONS[SHORT_FLAG_MAP[arg]] = ""
+		else
+			local key, value
+			local eq = arg:find("=", 1, true)
+			if eq then
+				key = arg:sub(1, eq - 1)
+				value = arg:sub(eq + 1)
+			else
+				key = arg
+				value = ""
+			end
+
+			if key:startswith("/") then
+				_OPTIONS[key:sub(2)] = value
+			elseif key:startswith("--") then
+				_OPTIONS[key:sub(3)] = value
+			end
 		end
 	end
 

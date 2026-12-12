@@ -1,21 +1,18 @@
 --
 -- _clean.lua
--- The "clean" action: removes all generated files.
--- Copyright (c) 2002-2012 Jess Perkins and the Premake project
+-- The "clean" action: removes built binaries, incremental `.blmake/` caches,
+-- and generated build directories.
 --
 
 	premake.clean = {}
 
-
---
--- Register the "clean" action.
---
-
 	newaction {
 		trigger     = "clean",
-		description = "Remove all binaries and generated files",
+		description = "Remove built binaries, incremental caches, and generated build files",
 
 		execute = function()
-			print("** The clean action has not yet been ported")
+			if premake.blmake and premake.blmake.cleanWorkspace then
+				premake.blmake.cleanWorkspace(os.getcwd())
+			end
 		end
 	}

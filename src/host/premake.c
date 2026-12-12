@@ -70,6 +70,8 @@ static const luaL_Reg os_functions[] = {
 	{ "_is64bit",               os_is64bit              },
 	{ "isdir",                  os_isdir                },
 	{ "getcwd",                 os_getcwd               },
+	{ "hashfile",               os_hashfile             },
+	{ "setenv",                 os_setenv               },
 	{ "getnumcpus",             os_getnumcpus           },
 	{ "getpass",                os_getpass              },
 	{ "getWindowsRegistry",     os_getWindowsRegistry   },
@@ -113,6 +115,7 @@ static const luaL_Reg premake_functions[] = {
 
 static const luaL_Reg string_functions[] = {
 	{ "endswith",  string_endswith },
+	{ "fnv1a", string_fnv1a },
 	{ "hash", string_hash },
 	{ "sha1", string_sha1 },
 	{ "startswith", string_startswith },
