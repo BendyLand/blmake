@@ -216,5 +216,5 @@ Prefer declarative TOML or an interactive setup wizard? Run `blmake init` (stage
 `blmake` is licensed under the **[BSD 3-Clause License](LICENSE.txt)**.
 
 - Built upon and 100% compatible with [**Premake 5 (`premake/premake-core`)**](https://github.com/premake/premake-core) — Copyright &copy; 2003–2026 Jess Perkins and individual Premake contributors (BSD 3-Clause).
-- `blmake` & `cmake-bns` unification, declarative front-ends, direct/incremental build engine, CMake exporter, and build-system analyzer — Copyright &copy; 2024–2026 BendyLand and contributors (BSD 3-Clause).
+- `blmake` & `cmake-bns` unification, declarative front-ends, direct/incremental build engine, CMake exporter, and build-system analyzer — Copyright &copy; 2024–2026 Bland Logic LLC and contributors (BSD 3-Clause).
 - Bundled third-party libraries in `contrib/` and `binmodules/` (Lua 5.3, zlib, libzip, libcurl, Mbed TLS, LuaSocket) are distributed under their respective open-source licenses; see [`LICENSE.txt`](LICENSE.txt) for details.
