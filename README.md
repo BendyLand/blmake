@@ -2,13 +2,13 @@
 
 A single, dependency-free C/C++ build tool and multi-backend build-system generator.
 
-`blmake` unifies **`blmake`**'s zero-ceremony Lua configuration (`blmake.lua`) and content-hashed direct/incremental compiler with **`cmake-bns`**'s embedded Lua 5.3 runtime, deep `#include` & existing build-file analyzer, interactive `$EDITOR` / terminal configuration wizards (`cmake-bns.toml` / `blmake.toml`), and full Premake 5 native build backends (`gmake`, `ninja`, `vs2022`, `xcode4`, `codelite`, `compilecommands`).
+`blmake` lets you configure C and C++ projects using a minimal Lua table (`blmake.lua`)—or a declarative TOML file—and handles everything from fast, zero-clutter direct and incremental compilation to generating native build systems (`CMakeLists.txt`, GNU `Makefile`s, Ninja, Visual Studio, Xcode, CodeLite, `premake5.lua`, and `compile_commands.json`), all from one standalone executable with Lua 5.3 embedded directly inside.
 
 ---
 
 ## Core Workflow
 
-As a developer, you only specify the facts you actually know about your project—**source files or globs, include directories, library paths, linked libraries, and language standard**—without writing CMake boilerplate or imperative Premake filter DSLs:
+As a developer, you only specify the facts you actually know about your project—**source files or globs, include directories, library paths, linked libraries, and language standard**—without writing CMake boilerplate or imperative build-script DSLs:
 
 ```lua
 -- blmake.lua
@@ -23,14 +23,14 @@ Build = {
 }
 ```
 
-From that single minimal file (or an equivalent declarative `blmake.toml` / `cmake-bns.toml`), `blmake` drives every stage of your project lifecycle:
+From that single minimal file, `blmake` drives every stage of your project lifecycle:
 
 1. **Zero-Clutter Direct & Incremental Compilation (`blmake build`, `blmake watch`, `blmake run`):**
    Compile and run immediately without cluttering your tree with generated Makefiles, or opt into 64-bit FNV-1a content-hashed incremental object caching in `.blmake/` via `blmake watch`.
 2. **Native Multi-Config Build Systems & IDE Projects (`gmake`, `ninja`, `vs2022`, `xcode4`, `codelite`):**
-   Populate Premake's baking engine directly in memory from `blmake.lua` or `cmake-bns.toml` to generate multi-configuration (`Debug` / `Release`) GNU Makefiles, Ninja build files, Visual Studio solutions, or Xcode projects—with zero intermediate files.
+   Generate multi-configuration (`Debug` / `Release`) GNU Makefiles, Ninja build files, Visual Studio solutions, or Xcode projects directly in memory from `blmake.lua` (via `blmake`'s built-in Premake 5 engine)—with zero intermediate files.
 3. **Portable Build Config & LSP Export (`cmake`, `premake`, `toml`, `compdb`):**
-   Export a modern `CMakeLists.txt` (single- or multi-target), a standalone upstream-compatible `premake5.lua`, a self-documenting `cmake-bns.toml`, or `compile_commands.json` for `clangd`.
+   Export a modern `CMakeLists.txt` (single- or multi-target), a standalone `premake5.lua`, a self-documenting TOML config, or `compile_commands.json` for `clangd` editor autocomplete.
 4. **Deep `#include` Graph & Existing Build Importer (`gen`, `init`, `edit`):**
    Drop into an unconfigured C/C++ folder—or an existing CMake, Makefile, Autotools, Meson, or Visual Studio `.vcxproj` project—and run `blmake gen simple` (or `blmake init` / `blmake edit`) to auto-detect targets, header roots, `#include`-inferred libraries, and language standards.
 
@@ -41,12 +41,12 @@ From that single minimal file (or an equivalent declarative `blmake.toml` / `cma
 Requires only a standard C compiler (`gcc`, `clang`, or MSVC) and `make`. Lua 5.3 and all built-in scripts are embedded directly into the standalone `blmake` executable (no external `liblua-dev` dependency):
 
 ```bash
-make                # Bootstraps bin/release/blmake (plus bin/release/cmake-bns & ./blmake)
+make                # Bootstraps bin/release/blmake (and ./blmake at repo root)
 make test           # Runs the 2,960+ automated unit & integration tests
-sudo make install   # Optional: installs blmake (and cmake-bns alias) to /usr/local/bin
+sudo make install   # Optional: installs blmake to /usr/local/bin
 ```
 
-Once built, `blmake` can also self-host and rebuild its own codebase (automatically re-embedding modified Lua scripts into `src/scripts.c`):
+Once built, `blmake` can self-host and rebuild its own codebase (automatically re-embedding any modified Lua scripts into `src/scripts.c`):
 
 ```bash
 ./blmake build
@@ -80,15 +80,15 @@ blmake clean                       Remove built binaries, .blmake/ cache, and ge
 blmake gen [tier] [-f|--force]     Generate blmake.lua with deep-scanned project defaults
                                    Tiers: full (default), build, simple, tiny, test
 blmake align [file]                Align inline '--' comments in blmake.lua
-blmake edit                        Interactive terminal menu editor (supports BOTH blmake.lua & .toml)
-blmake init                        Guided $EDITOR staged TOML wizard (writes cmake-bns.toml)
-blmake init --blank                Write a blank self-documenting cmake-bns.toml template
-blmake init --import               Import existing CMake/Makefile/Meson/.vcxproj into cmake-bns.toml
+blmake edit                        Interactive terminal menu editor (supports blmake.lua & TOML configs)
+blmake init                        Guided $EDITOR staged TOML setup wizard
+blmake init --blank                Write a blank self-documenting TOML configuration template
+blmake init --import               Import existing CMake/Makefile/Meson/.vcxproj into TOML
 
 # Exporting Portable Build Configs & LSP Database
 blmake [gen] cmake                 Export modern CMakeLists.txt (single- or multi-target)
 blmake [gen] premake               Export standalone upstream-compatible premake5.lua
-blmake [gen] toml [file]           Export declarative cmake-bns.toml / blmake.toml
+blmake [gen] toml [file]           Export declarative TOML config (e.g. blmake toml blmake.toml)
 blmake [gen] compdb (or clangd)    Generate compile_commands.json for clangd / LSP
 
 # Generating Native Build Systems & IDE Projects
@@ -111,14 +111,11 @@ blmake codelite                    Generate CodeLite workspace & projects
 | `-f`, `--force` | Overwrite an existing configuration file during `gen`, `init`, or `toml` export. |
 | `-B`, `--rebuild` | Force a clean full recompile during `build` or `run`. |
 | `--editor=CMD` | Override `$VISUAL` / `$EDITOR` for `blmake init` and `blmake edit --open-editor`. |
-| `--emit-lua` | Also emit a standalone Premake Lua script alongside `cmake-bns.toml`. |
+| `--emit-lua` | Also emit a standalone Premake Lua script alongside a TOML config. |
 
 ---
 
 ## Configuration Guide
-
-`blmake` discovers project configuration files in the following order:
-`blmake.lua` &rarr; `blmake.toml` &rarr; `cmake-bns.toml` &rarr; `premake.toml` &rarr; `cmake-bns.lua` &rarr; `premake5.lua` &rarr; `premake4.lua`.
 
 ### 1. Single-Target `blmake.lua`
 
@@ -200,9 +197,14 @@ Build = {
 }
 ```
 
-### 3. Declarative TOML (`blmake.toml` / `cmake-bns.toml`)
+### 3. Declarative TOML & Premake Script Compatibility
 
-Prefer declarative TOML or an interactive setup wizard? Run `blmake init` (staged `$EDITOR` wizard), `blmake init --blank` (single self-documenting TOML template), `blmake init --import` (import existing CMake/Makefile/Meson/`.vcxproj`), or `blmake toml` (convert `blmake.lua` to TOML). Update either `blmake.lua` or `cmake-bns.toml` anytime via `blmake edit`.
+Prefer static TOML over Lua, or want a guided interactive setup?
+- Run `blmake init` (staged `$EDITOR` wizard), `blmake init --blank` (blank self-documenting template), `blmake init --import` (import an existing CMake/Makefile/Meson/`.vcxproj` build), or `blmake toml blmake.toml` (export from `blmake.lua`).
+- Run `blmake edit` anytime to update either `blmake.lua` or a TOML config through interactive plain-English terminal menus.
+- Full compatibility with imperative Premake 5 scripts (`premake5.lua`) is also built in.
+
+*(Historical note: `blmake`'s TOML front-end and Premake 5 backend engine were originally developed in a companion project named `cmake-bns` before being merged into `blmake`. For backward compatibility, `cmake-bns.toml` / `cmake-bns.lua` config filenames and a `cmake-bns` CLI symlink are still supported automatically.)*
 
 ### Examples
 
@@ -215,6 +217,6 @@ Prefer declarative TOML or an interactive setup wizard? Run `blmake init` (stage
 
 `blmake` is licensed under the **[BSD 3-Clause License](LICENSE.txt)**.
 
-- Built upon and 100% compatible with [**Premake 5 (`premake/premake-core`)**](https://github.com/premake/premake-core) — Copyright &copy; 2003–2026 Jess Perkins and individual Premake contributors (BSD 3-Clause).
-- `blmake` & `cmake-bns` unification, declarative front-ends, direct/incremental build engine, CMake exporter, and build-system analyzer — Copyright &copy; 2024–2026 Bland Logic LLC and contributors (BSD 3-Clause).
+- `blmake` declarative front-ends, direct/incremental build engine, CMake exporter, and build-system analyzer — Copyright &copy; 2024–2026 Bland Logic LLC and contributors (BSD 3-Clause).
+- Built upon and compatible with [**Premake 5 (`premake/premake-core`)**](https://github.com/premake/premake-core) — Copyright &copy; 2003–2026 Jess Perkins and individual Premake contributors (BSD 3-Clause).
 - Bundled third-party libraries in `contrib/` and `binmodules/` (Lua 5.3, zlib, libzip, libcurl, Mbed TLS, LuaSocket) are distributed under their respective open-source licenses; see [`LICENSE.txt`](LICENSE.txt) for details.
