@@ -19,7 +19,7 @@
 	newoption {
 		trigger     = "backend",
 		value       = "ACTION",
-		description = "Immediately generate build files with ACTION after `init` or `edit` (e.g. gmake, ninja, vs2022)"
+		description = "Build or generate with ACTION (e.g. ninja, gmake, cmake, vs2022, xcode4, direct)"
 	}
 
 	newoption {
@@ -86,6 +86,7 @@
 		["gnu"]              = "gmake",
 		["makefile"]         = "gmake",
 		["makefiles"]        = "gmake",
+		["cmakelists"]       = "cmake",
 		["xcode"]            = "xcode4",
 		["mac"]              = "xcode4",
 		["macos"]            = "xcode4",
@@ -98,6 +99,48 @@
 		["compile_commands"] = "compilecommands",
 		["compile-commands"] = "compilecommands",
 	}
+
+
+	local function searchHostTool(candidates, pathEnv)
+		pathEnv = pathEnv or os.getenv("PATH") or ""
+		local isWin = os.ishost("windows")
+		for _, bin in ipairs(candidates) do
+			if isWin and not bin:lower():endswith(".exe") then
+				if os.pathsearch(bin .. ".exe", pathEnv) then
+					return bin
+				end
+			end
+			if os.pathsearch(bin, pathEnv) then
+				return bin
+			end
+		end
+		return nil
+	end
+
+
+	local function resolveMakeBinary(pathEnv)
+		return searchHostTool({ "make", "gmake", "mingw32-make" }, pathEnv)
+	end
+
+	local function resolveNinjaBinary(pathEnv)
+		return searchHostTool({ "ninja", "ninja-build" }, pathEnv)
+	end
+
+	local function resolveCmakeBinary(pathEnv)
+		return searchHostTool({ "cmake" }, pathEnv)
+	end
+
+	local function resolveMsbuildBinary(pathEnv)
+		return searchHostTool({ "msbuild" }, pathEnv)
+	end
+
+	local function resolveXcodebuildBinary(pathEnv)
+		return searchHostTool({ "xcodebuild" }, pathEnv)
+	end
+
+	local function resolveCodeliteBinary(pathEnv)
+		return searchHostTool({ "codelite-make" }, pathEnv)
+	end
 
 
 ---
@@ -946,18 +989,556 @@
 
 
 ---
--- Zero-friction `build` / `run` pipeline:
--- 1. Locates existing config (`cmake-bns.toml`, `premake.toml`, `cmake-bns.lua`, `premake5.lua`)
---    or auto-generates `cmake-bns.toml` from existing build files / C/C++ sources if none exists.
--- 2. Generates native build files (`ninja` or `gmake` / `vs2022`).
--- 3. Invokes the native build tool (`ninja`, `make`, or `msbuild`) to compile binaries.
--- 4. If `alsoRun` is true, executes the built runnable target.
+-- Record the last generated Premake build backend inside out-of-tree workspace
+-- build directories (and touch the primary build file) so `blmake build`,
+-- `blmake rebuild`, and `blmake run` automatically invoke the active build system.
+---
+	function init.recordGeneratedBackend(trigger)
+		if not trigger or trigger == "" or trigger == "compilecommands" then
+			return
+		end
+
+		local mainDir = path.normalize(path.getabsolute(_MAIN_SCRIPT_DIR or os.getcwd()))
+		for wks in p.global.eachWorkspace() do
+			local loc = wks.location and path.getabsolute(wks.location) or nil
+			if loc and os.isdir(loc) then
+				local artifact = nil
+				if trigger == "ninja" then
+					local bn = path.join(loc, "build.ninja")
+					local wn = path.join(loc, wks.name .. ".ninja")
+					artifact = os.isfile(bn) and bn or (os.isfile(wn) and wn or nil)
+				elseif trigger == "gmake" or trigger == "gmakelegacy" then
+					local mf = path.join(loc, "Makefile")
+					local wm = path.join(loc, wks.name .. ".make")
+					artifact = os.isfile(mf) and mf or (os.isfile(wm) and wm or nil)
+				elseif trigger == "vs2026" then
+					local sx = path.join(loc, wks.name .. ".slnx")
+					artifact = os.isfile(sx) and sx or nil
+				elseif trigger:sub(1, 2) == "vs" then
+					local sln = path.join(loc, wks.name .. ".sln")
+					artifact = os.isfile(sln) and sln or nil
+				elseif trigger == "xcode4" then
+					local xcws = path.join(loc, wks.name .. ".xcworkspace/contents.xcworkspacedata")
+					if os.isfile(xcws) then
+						artifact = xcws
+					else
+						local prjs = os.matchdirs(path.join(loc, "*.xcodeproj"))
+						if #prjs > 0 and os.isfile(path.join(prjs[1], "project.pbxproj")) then
+							artifact = path.join(prjs[1], "project.pbxproj")
+						end
+					end
+				elseif trigger == "codelite" then
+					local clw = path.join(loc, wks.name .. ".workspace")
+					artifact = os.isfile(clw) and clw or nil
+				end
+
+				if artifact and os.isfile(artifact) then
+					if os.touchfile then
+						os.touchfile(artifact)
+					end
+					if path.normalize(loc) ~= mainDir then
+						io.writefile(path.join(loc, ".blmake-backend"), trigger .. "\n")
+					end
+				end
+			end
+		end
+	end
+
+
+	local function readFileHead(fpath, maxBytes)
+		maxBytes = maxBytes or 512
+		if not fpath or not os.isfile(fpath) then
+			return ""
+		end
+		local fh = io.open(fpath, "rb")
+		if fh and type(fh) == "userdata" then
+			local chunk = fh:read(maxBytes) or ""
+			fh:close()
+			return chunk
+		end
+		local full = io.readfile(fpath) or ""
+		return full:sub(1, maxBytes)
+	end
+
+
+	local function statMtime(fpath)
+		if not fpath then
+			return 0
+		end
+		local st = os.stat and os.stat(fpath) or nil
+		return (st and st.mtime) or 0
+	end
+
+
+	local function isPremakeGeneratedHeader(head)
+		if not head or head == "" then
+			return false
+		end
+		return head:find("generated by Premake", 1, true) ~= nil
+			or head:find("autogenerated by Premake", 1, true) ~= nil
+	end
+
+
+	local function inferVsActionFromSln(slnPath)
+		if slnPath:lower():endswith(".slnx") then
+			return "vs2026"
+		end
+		local head = readFileHead(slnPath, 512)
+		if head:find("Version 18", 1, true) then return "vs2026"
+		elseif head:find("Version 17", 1, true) then return "vs2022"
+		elseif head:find("Version 16", 1, true) then return "vs2019"
+		elseif head:find("Version 15", 1, true) then return "vs2017"
+		elseif head:find("Version 14", 1, true) then return "vs2015"
+		end
+		return "vs2022"
+	end
+
+
+	local function isIdeBackendRunnableOnHost(backend, pathEnv, hasCommandRunner)
+		if hasCommandRunner then
+			return true
+		end
+		if backend:sub(1, 2) == "vs" then
+			return os.ishost("windows") or (resolveMsbuildBinary(pathEnv) ~= nil)
+		elseif backend == "xcode4" then
+			return os.ishost("macosx") or (resolveXcodebuildBinary(pathEnv) ~= nil)
+		elseif backend == "codelite" then
+			return resolveCodeliteBinary(pathEnv) ~= nil
+		end
+		return true
+	end
+
+
+---
+-- Inspect candidate build directories (and workspace root) to detect any already-
+-- generated build system (`ninja`, `gmake`, `cmake`, `vs*`, `xcode4`, `codelite`,
+-- or external Ninja/Make/CMake builds) before `blmake build` / `rebuild` / `run`.
+---
+	function init.detectActiveBuildSystem(workDir, opts)
+		opts = opts or {}
+		workDir = path.getabsolute(workDir or os.getcwd())
+		local normWork = path.normalize(workDir)
+		local pathEnv = os.getenv("PATH") or ""
+		local hasRunner = (opts.commandRunner ~= nil)
+
+		local candDirs = {}
+		local seenDirs = {}
+		local function addCandDir(d)
+			if not d or d == "" then
+				return
+			end
+			local abs = path.isabsolute(d) and path.normalize(d) or path.normalize(path.join(workDir, d))
+			if not seenDirs[abs] then
+				seenDirs[abs] = true
+				table.insert(candDirs, abs)
+			end
+		end
+
+		if opts.buildDir and opts.buildDir ~= "" then
+			addCandDir(opts.buildDir)
+		end
+		if not opts.workDir and _OPTIONS["to"] and _OPTIONS["to"] ~= "" then
+			addCandDir(_OPTIONS["to"])
+		end
+		if opts.blCfg then
+			if opts.blCfg.buildDir and opts.blCfg.buildDir ~= "" then addCandDir(opts.blCfg.buildDir) end
+			if opts.blCfg.outDir and opts.blCfg.outDir ~= "" then addCandDir(opts.blCfg.outDir) end
+		end
+		if opts.tomlState and opts.tomlState.step1 and opts.tomlState.step1.workspace then
+			addCandDir(opts.tomlState.step1.workspace.buildDir)
+		end
+		if opts.configPath and path.hasextension(opts.configPath, ".lua") and os.isfile(opts.configPath) then
+			if not (p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(opts.configPath)) then
+				local rawLua = io.readfile(opts.configPath) or ""
+				local stripped = rawLua:gsub("%-%-%[%[.-%]%]", ""):gsub("%-%-[^\n]*", "")
+				local cfgBase = path.getdirectory(path.getabsolute(opts.configPath))
+				for loc in stripped:gmatch("%f[%w_]location%s*%(?%s*[\"']([^\"'%%]+)[\"']") do
+					addCandDir(path.isabsolute(loc) and loc or path.join(cfgBase, loc))
+				end
+			end
+		end
+
+		addCandDir("build")
+		addCandDir("builddir")
+		addCandDir("out")
+		local reqMode = tostring(opts.mode or _OPTIONS["mode"] or ""):lower()
+		if reqMode == "release" then
+			addCandDir("cmake-build-release")
+			addCandDir("cmake-build-debug")
+		else
+			addCandDir("cmake-build-debug")
+			addCandDir("cmake-build-release")
+		end
+		addCandDir(workDir)
+
+		local candidates = {}
+
+		for dirOrder, dir in ipairs(candDirs) do
+			if os.isdir(dir) then
+				local isRoot = (path.normalize(dir) == normWork)
+
+				local ninjaFile = path.join(dir, "build.ninja")
+				if not os.isfile(ninjaFile) and not isRoot then
+					local nlist = os.matchfiles(path.join(dir, "*.ninja"))
+					if #nlist > 0 then
+						table.sort(nlist)
+						ninjaFile = nlist[1]
+					else
+						ninjaFile = nil
+					end
+				elseif not os.isfile(ninjaFile) then
+					ninjaFile = nil
+				end
+				local ninjaHead = ninjaFile and readFileHead(ninjaFile) or ""
+				local ninjaIsPremake = ninjaFile ~= nil and isPremakeGeneratedHeader(ninjaHead)
+
+				local makeFile = path.join(dir, "Makefile")
+				if not os.isfile(makeFile) and not isRoot then
+					local mlist = os.matchfiles(path.join(dir, "*.make"))
+					if #mlist > 0 then
+						table.sort(mlist)
+						makeFile = mlist[1]
+					else
+						makeFile = nil
+					end
+				elseif not os.isfile(makeFile) then
+					makeFile = nil
+				end
+				local makeHead = makeFile and readFileHead(makeFile) or ""
+				local makeIsPremake = makeFile ~= nil and isPremakeGeneratedHeader(makeHead)
+
+				local slnxFiles = not isRoot and os.matchfiles(path.join(dir, "*.slnx")) or {}
+				local slnFiles  = not isRoot and os.matchfiles(path.join(dir, "*.sln")) or {}
+				table.sort(slnxFiles)
+				table.sort(slnFiles)
+				local vsFile = slnxFiles[1] or slnFiles[1]
+
+				local xcwsDirs  = not isRoot and os.matchdirs(path.join(dir, "*.xcworkspace")) or {}
+				local xcprjDirs = not isRoot and os.matchdirs(path.join(dir, "*.xcodeproj")) or {}
+				table.sort(xcwsDirs)
+				table.sort(xcprjDirs)
+				local xcodeArtifact = nil
+				if xcwsDirs[1] and os.isfile(path.join(xcwsDirs[1], "contents.xcworkspacedata")) then
+					xcodeArtifact = path.join(xcwsDirs[1], "contents.xcworkspacedata")
+				elseif xcprjDirs[1] and os.isfile(path.join(xcprjDirs[1], "project.pbxproj")) then
+					xcodeArtifact = path.join(xcprjDirs[1], "project.pbxproj")
+				end
+
+				local clFiles = not isRoot and os.matchfiles(path.join(dir, "*.workspace")) or {}
+				table.sort(clFiles)
+				local codeliteFile = nil
+				for _, cf in ipairs(clFiles) do
+					if readFileHead(cf, 256):find("<CodeLite_Workspace", 1, true) then
+						codeliteFile = cf
+						break
+					end
+				end
+
+				-- Check for an active CMake build directory (`CMakeCache.txt` + non-Premake generator files)
+				local cmakeCache = path.join(dir, "CMakeCache.txt")
+				local hasActiveCmake = false
+				local cmakeMtime = 0
+				if os.isfile(cmakeCache) then
+					local genArtifact = nil
+					if ninjaFile and not ninjaIsPremake then
+						genArtifact = ninjaFile
+					elseif makeFile and not makeIsPremake then
+						genArtifact = makeFile
+					elseif vsFile then
+						genArtifact = vsFile
+					elseif xcodeArtifact then
+						genArtifact = xcodeArtifact
+					end
+					if genArtifact then
+						hasActiveCmake = true
+						cmakeMtime = math.max(statMtime(cmakeCache), statMtime(genArtifact))
+					end
+				end
+
+				-- Check authoritative `.blmake-backend` marker inside out-of-tree build directory
+				local markerUsed = false
+				if not isRoot then
+					local markerPath = path.join(dir, ".blmake-backend")
+					if os.isfile(markerPath) then
+						local markerTrig = (io.readfile(markerPath) or ""):match("^%s*(%S+)%s*$")
+						local markerMtime = statMtime(markerPath)
+						if markerTrig and markerTrig ~= "" and not (hasActiveCmake and cmakeMtime > markerMtime) then
+							local validArtifact = nil
+							if markerTrig == "ninja" and ninjaIsPremake then
+								validArtifact = ninjaFile
+							elseif (markerTrig == "gmake" or markerTrig == "gmakelegacy") and makeIsPremake then
+								validArtifact = makeFile
+							elseif markerTrig:sub(1, 2) == "vs" and vsFile and isIdeBackendRunnableOnHost(markerTrig, pathEnv, hasRunner) then
+								validArtifact = vsFile
+							elseif markerTrig == "xcode4" and xcodeArtifact and isIdeBackendRunnableOnHost("xcode4", pathEnv, hasRunner) then
+								validArtifact = xcodeArtifact
+							elseif markerTrig == "codelite" and codeliteFile and isIdeBackendRunnableOnHost("codelite", pathEnv, hasRunner) then
+								validArtifact = codeliteFile
+							end
+
+							if validArtifact then
+								table.insert(candidates, {
+									kind       = "premake",
+									backend    = markerTrig,
+									buildDir   = dir,
+									artifact   = validArtifact,
+									mtime      = math.max(markerMtime, statMtime(validArtifact)),
+									fromMarker = true,
+									isRoot     = false,
+									priority   = 100,
+									dirOrder   = dirOrder,
+								})
+								markerUsed = true
+							end
+						end
+					end
+				end
+
+				if not markerUsed then
+					if hasActiveCmake then
+						table.insert(candidates, {
+							kind       = "cmake",
+							backend    = "cmake",
+							buildDir   = dir,
+							artifact   = cmakeCache,
+							mtime      = cmakeMtime,
+							fromMarker = false,
+							isRoot     = isRoot,
+							priority   = 50,
+							dirOrder   = dirOrder,
+						})
+					end
+
+					if ninjaFile then
+						if ninjaIsPremake then
+							table.insert(candidates, {
+								kind       = "premake",
+								backend    = "ninja",
+								buildDir   = dir,
+								artifact   = ninjaFile,
+								mtime      = statMtime(ninjaFile),
+								fromMarker = false,
+								isRoot     = isRoot,
+								priority   = 40,
+								dirOrder   = dirOrder,
+							})
+						elseif not hasActiveCmake then
+							table.insert(candidates, {
+								kind       = "ninja_external",
+								backend    = "ninja",
+								buildDir   = dir,
+								artifact   = ninjaFile,
+								mtime      = statMtime(ninjaFile),
+								fromMarker = false,
+								isRoot     = isRoot,
+								priority   = 45,
+								dirOrder   = dirOrder,
+							})
+						end
+					end
+
+					if makeFile then
+						if makeIsPremake then
+							local mkBackend = makeHead:find("GNU Make (Legacy)", 1, true) and "gmakelegacy" or "gmake"
+							table.insert(candidates, {
+								kind       = "premake",
+								backend    = mkBackend,
+								buildDir   = dir,
+								artifact   = makeFile,
+								mtime      = statMtime(makeFile),
+								fromMarker = false,
+								isRoot     = isRoot,
+								priority   = 30,
+								dirOrder   = dirOrder,
+							})
+						elseif not isRoot and not hasActiveCmake then
+							table.insert(candidates, {
+								kind       = "make_external",
+								backend    = "make",
+								buildDir   = dir,
+								artifact   = makeFile,
+								mtime      = statMtime(makeFile),
+								fromMarker = false,
+								isRoot     = false,
+								priority   = 25,
+								dirOrder   = dirOrder,
+							})
+						end
+					end
+
+					if vsFile and not hasActiveCmake then
+						local vsBackend = inferVsActionFromSln(vsFile)
+						if isIdeBackendRunnableOnHost(vsBackend, pathEnv, hasRunner) then
+							table.insert(candidates, {
+								kind       = "premake",
+								backend    = vsBackend,
+								buildDir   = dir,
+								artifact   = vsFile,
+								mtime      = statMtime(vsFile),
+								fromMarker = false,
+								isRoot     = isRoot,
+								priority   = 20,
+								dirOrder   = dirOrder,
+							})
+						end
+					end
+
+					if xcodeArtifact and not hasActiveCmake and isIdeBackendRunnableOnHost("xcode4", pathEnv, hasRunner) then
+						table.insert(candidates, {
+							kind       = "premake",
+							backend    = "xcode4",
+							buildDir   = dir,
+							artifact   = xcodeArtifact,
+							mtime      = statMtime(xcodeArtifact),
+							fromMarker = false,
+							isRoot     = isRoot,
+							priority   = 15,
+							dirOrder   = dirOrder,
+						})
+					end
+
+					if codeliteFile and isIdeBackendRunnableOnHost("codelite", pathEnv, hasRunner) then
+						table.insert(candidates, {
+							kind       = "premake",
+							backend    = "codelite",
+							buildDir   = dir,
+							artifact   = codeliteFile,
+							mtime      = statMtime(codeliteFile),
+							fromMarker = false,
+							isRoot     = isRoot,
+							priority   = 10,
+							dirOrder   = dirOrder,
+						})
+					end
+				end
+			end
+		end
+
+		if #candidates == 0 then
+			return nil
+		end
+
+		table.sort(candidates, function(a, b)
+			if a.fromMarker ~= b.fromMarker then
+				-- Marker in a configured build dir wins unless another dir has a strictly newer mtime
+				if a.fromMarker and b.mtime <= a.mtime then return true end
+				if b.fromMarker and a.mtime <= b.mtime then return false end
+			end
+			if a.isRoot ~= b.isRoot and a.mtime == b.mtime then
+				return not a.isRoot
+			end
+			if a.mtime ~= b.mtime then
+				return a.mtime > b.mtime
+			end
+			if a.priority ~= b.priority then
+				return a.priority > b.priority
+			end
+			return a.dirOrder < b.dirOrder
+		end)
+
+		return candidates[1]
+	end
+
+
+	local function locateExternalRunnableExecutable(workDir, extBuildDir, opts, blCfg, tomlState)
+		local requestedTarget = opts.target or _OPTIONS["target"]
+		local exeNames = {}
+		local function addName(n)
+			if n and n ~= "" and not table.contains(exeNames, n) then
+				table.insert(exeNames, n)
+				if os.ishost("windows") and not n:lower():endswith(".exe") then
+					table.insert(exeNames, n .. ".exe")
+				end
+			end
+		end
+
+		if requestedTarget and requestedTarget ~= "" then
+			addName(requestedTarget)
+		end
+
+		if blCfg and p.blmake and p.blmake.direct then
+			local rt = p.blmake.direct.findRunnableTarget(blCfg, requestedTarget)
+			if rt then
+				local directRel = p.blmake.direct.resolveTargetOutputPath(blCfg, rt)
+				local directAbs = path.isabsolute(directRel) and directRel or path.join(workDir, directRel)
+				if os.isfile(directAbs) then
+					return directAbs
+				end
+				addName(rt.output ~= "" and rt.output or rt.name)
+				addName(rt.name)
+			end
+		end
+
+		local state = tomlState
+		if not state and p.init and p.init.buildscan then
+			state = p.init.buildscan.detect(workDir)
+		end
+		if state and state.step1 and state.step1.targets then
+			for _, t in ipairs(state.step1.targets) do
+				if requestedTarget and requestedTarget ~= "" then
+					if t.name:lower() == requestedTarget:lower() then
+						addName(t.targetName or t.name)
+						addName(t.name)
+					end
+				elseif t.kind == "ConsoleApp" or t.kind == "WindowedApp" then
+					addName(t.targetName or t.name)
+					addName(t.name)
+				end
+			end
+		end
+
+		local modeDirs = { "", "Debug", "Release", "RelWithDebInfo", "MinSizeRel", "bin", "bin/Debug", "bin/Release" }
+		local reqMode = tostring(opts.mode or _OPTIONS["mode"] or ""):lower()
+		local mappedMode = (p.init.steps and p.init.steps.MODES[reqMode]) or nil
+		if mappedMode then
+			table.insert(modeDirs, 1, mappedMode)
+			table.insert(modeDirs, 2, "bin/" .. mappedMode)
+		end
+
+		for _, ename in ipairs(exeNames) do
+			for _, sub in ipairs(modeDirs) do
+				local cand = (sub == "") and path.join(extBuildDir, ename) or path.join(extBuildDir, sub, ename)
+				if os.isfile(cand) then
+					return cand
+				end
+			end
+			local rootBin = path.join(workDir, "bin", ename)
+			if os.isfile(rootBin) then
+				return rootBin
+			end
+		end
+
+		if opts.commandRunner and #exeNames > 0 then
+			return path.join(extBuildDir, exeNames[1])
+		end
+		return nil
+	end
+
+
+---
+-- Smart `build` / `rebuild` / `run` pipeline:
+-- 1. Honours `--direct` or `--backend=ACTION` (including `ninja`, `gmake`, `cmake`, `vs2022`, `xcode4`).
+-- 2. Auto-detects any already-generated build system (`build/build.ninja`, `build/Makefile`,
+--    `build/CMakeCache.txt`, Visual Studio `.sln`/`.slnx`, Xcode `.xcworkspace`/`.xcodeproj`,
+--    or external Meson/Ninja/Make build directories) so `blmake build` and `blmake rebuild`
+--    automatically invoke the active build system instead of overwriting it with Makefiles.
+-- 3. Uses zero-clutter direct/incremental compilation for `blmake.lua` when no native build
+--    system has been generated, or falls back to the best host backend for TOML/Premake configs.
+-- 4. If `alsoRun` is true, executes the built runnable target and forwards CLI arguments.
 ---
 	function init.buildAndRunProject(opts)
 		opts = opts or {}
 		local workDir = path.getabsolute(opts.workDir or os.getcwd())
 		local configPath = opts.configPath
 		local forceRebuild = opts.forceRebuild or (_OPTIONS["rebuild"] ~= nil)
+		local forceDirect = opts.direct or (_OPTIONS["direct"] ~= nil)
+		local requestedMode = (opts.mode or _OPTIONS["mode"] or ""):lower()
+		local requestedTarget = opts.target or _OPTIONS["target"]
+		local pathEnv = os.getenv("PATH") or ""
+
+		local function quoteShell(s)
+			return '"' .. tostring(s):gsub('"', '\\"') .. '"'
+		end
 
 		-- Collect forwarded runtime CLI arguments (`blmake run -- arg1 arg2` or `blmake run arg1 arg2`)
 		local runArgs = {}
@@ -988,31 +1569,233 @@
 			end
 		end
 
-		-- Fast zero-clutter direct/incremental compiler path for `blmake.lua` (unless `--backend` is requested)
-		if configPath and os.isfile(configPath) and p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(configPath) then
-			local blCfg, blErr = p.blmake.schema.loadConfig(configPath)
-			if not blCfg then
-				io.stderr:write(tostring(blErr) .. "\n")
-				return false
+		local hasProjectConfig = (configPath ~= nil and os.isfile(configPath))
+		local blCfg = nil
+		local tomlState = nil
+
+		if hasProjectConfig then
+			if p.blmake and p.blmake.schema and p.blmake.schema.isBlmakeScript(configPath) then
+				local blErr
+				blCfg, blErr = p.blmake.schema.loadConfig(configPath)
+				if not blCfg then
+					io.stderr:write(tostring(blErr) .. "\n")
+					return false
+				end
+			elseif path.hasextension(configPath, ".toml") then
+				tomlState = init.loadTomlState(configPath)
+				if not tomlState then
+					return false
+				end
 			end
-			if not opts.commandRunner and p.blmake.shouldUseDirectCompiler(blCfg, opts) then
+		end
+
+		local rawExplicitBackend = opts.backend or _OPTIONS["backend"]
+		local explicitBackend = (rawExplicitBackend and rawExplicitBackend ~= "")
+			and init.resolveBackendName(rawExplicitBackend)
+			or nil
+		if explicitBackend == "direct" then
+			forceDirect = true
+			explicitBackend = nil
+		end
+
+		local configuredBackend = nil
+		if not explicitBackend and not forceDirect then
+			local rawCfgBackend = (blCfg and blCfg.backend ~= "" and blCfg.backend)
+				or (tomlState and tomlState.step1 and tomlState.step1.workspace and tomlState.step1.workspace.backend)
+				or nil
+			if rawCfgBackend and rawCfgBackend ~= "" then
+				local resolvedCfgBackend = init.resolveBackendName(rawCfgBackend)
+				if resolvedCfgBackend == "direct" then
+					forceDirect = true
+				else
+					configuredBackend = resolvedCfgBackend
+				end
+			end
+		end
+
+		local detected = nil
+		if not explicitBackend and not forceDirect and not configuredBackend then
+			detected = init.detectActiveBuildSystem(workDir, {
+				configPath       = configPath,
+				blCfg            = blCfg,
+				tomlState        = tomlState,
+				hasProjectConfig = hasProjectConfig,
+				mode             = requestedMode,
+				commandRunner    = opts.commandRunner,
+			})
+		end
+
+		-- Fast zero-clutter direct/incremental compiler path:
+		-- 1) Default for `blmake.lua` when no generated build system (`ninja`, `gmake`, `cmake`, etc.) is active
+		-- 2) Available for `blmake.lua` AND `.toml` projects whenever `--direct` (or `backend = "direct"`) is set
+		if not opts.commandRunner then
+			if blCfg and p.blmake.shouldUseDirectCompiler(blCfg, {
+				direct              = forceDirect,
+				backend             = explicitBackend or configuredBackend,
+				detectedBuildSystem = detected or false,
+				commandRunner       = opts.commandRunner,
+			}) then
 				if opts.alsoRun then
 					return p.blmake.direct.runProject(blCfg, runArgs, {
 						forceRebuild = forceRebuild,
-						target       = opts.target or _OPTIONS["target"],
-						mode         = opts.mode or _OPTIONS["mode"],
+						target       = requestedTarget,
+						mode         = requestedMode,
 					})
 				else
 					return p.blmake.direct.executeBuild(blCfg, {
 						forceRebuild = forceRebuild,
-						target       = opts.target or _OPTIONS["target"],
-						mode         = opts.mode or _OPTIONS["mode"],
+						target       = requestedTarget,
+						mode         = requestedMode,
+					})
+				end
+			elseif forceDirect and tomlState and p.blmake and p.blmake.schema and p.blmake.schema.configFromState then
+				local synthCfg, synthErr = p.blmake.schema.configFromState(tomlState, workDir, configPath)
+				if not synthCfg then
+					io.stderr:write(tostring(synthErr) .. "\n")
+					return false
+				end
+				if opts.alsoRun then
+					return p.blmake.direct.runProject(synthCfg, runArgs, {
+						forceRebuild = forceRebuild,
+						target       = requestedTarget,
+						mode         = requestedMode,
+					})
+				else
+					return p.blmake.direct.executeBuild(synthCfg, {
+						forceRebuild = forceRebuild,
+						target       = requestedTarget,
+						mode         = requestedMode,
 					})
 				end
 			end
 		end
 
-		if not configPath or not os.isfile(configPath) then
+		-- External or CMake build system execution (`--backend=cmake`, `CMakeCache.txt`, Meson/standalone `build.ninja`, or out-of-tree `Makefile`)
+		local requestedCmake = (explicitBackend == "cmake" or configuredBackend == "cmake")
+		if requestedCmake or (detected and detected.kind ~= "premake") then
+			local extKind = requestedCmake and "cmake" or detected.kind
+			local extBuildDir = (detected and detected.buildDir)
+				or (blCfg and blCfg.buildDir ~= "" and path.join(workDir, blCfg.buildDir))
+				or (tomlState and tomlState.step1 and tomlState.step1.workspace and path.join(workDir, tomlState.step1.workspace.buildDir or "build"))
+				or path.join(workDir, "build")
+			if not path.isabsolute(extBuildDir) then
+				extBuildDir = path.getabsolute(path.join(workDir, extBuildDir))
+			end
+
+			local extCmd = nil
+			if extKind == "cmake" then
+				local cmLists = path.join(workDir, "CMakeLists.txt")
+				if requestedCmake then
+					if not p.blmake or not p.blmake.exportCmake({ workDir = workDir, configPath = configPath }) then
+						return false
+					end
+				elseif hasProjectConfig and os.isfile(cmLists) and p.blmake and p.blmake.exportCmake then
+					if readFileHead(cmLists, 128):find("# CMakeLists.txt generated by blmake", 1, true) then
+						p.blmake.exportCmake({ workDir = workDir, configPath = configPath })
+					end
+				end
+
+				local cmakeBin = resolveCmakeBinary(pathEnv) or (opts.commandRunner and "cmake" or nil)
+				if not cmakeBin then
+					if os.isfile(path.join(extBuildDir, "build.ninja")) then
+						extKind = "ninja_external"
+					elseif os.isfile(path.join(extBuildDir, "Makefile")) then
+						extKind = "make_external"
+					else
+						io.stderr:write(string.format(
+							"Error: CMake build selected in '%s', but 'cmake' was not found on PATH.\n",
+							path.getrelative(workDir, extBuildDir)
+						))
+						return false
+					end
+				else
+					local cmakeCfg = (requestedMode ~= "" and p.init.steps and p.init.steps.MODES[requestedMode]) or nil
+					local needConfigure = not os.isfile(path.join(extBuildDir, "CMakeCache.txt"))
+					local cfgCmd = nil
+					if needConfigure then
+						local btArg = cmakeCfg and (" -DCMAKE_BUILD_TYPE=" .. cmakeCfg) or ""
+						local genArg = (resolveNinjaBinary(pathEnv) and not os.isfile(path.join(extBuildDir, "Makefile")))
+							and " -G Ninja" or ""
+						cfgCmd = string.format("%s -S %s -B %s%s%s", cmakeBin, quoteShell(workDir), quoteShell(extBuildDir), genArg, btArg)
+					end
+
+					local cleanArg = forceRebuild and " --clean-first" or ""
+					local cfgArg = cmakeCfg and (" --config " .. cmakeCfg) or ""
+					local tgtArg = (requestedTarget and requestedTarget ~= "") and (" --target " .. requestedTarget) or ""
+					local jobs = (not opts.commandRunner and os.getnumcpus and os.getnumcpus() or 0)
+					local jobsArg = (jobs and jobs > 1) and string.format(" -j %d", jobs) or ""
+					local bldPart = string.format("%s --build %s%s%s%s%s", cmakeBin, quoteShell(extBuildDir), cleanArg, cfgArg, tgtArg, jobsArg)
+					extCmd = cfgCmd and (cfgCmd .. " && " .. bldPart) or bldPart
+				end
+			end
+
+			if extKind == "ninja_external" then
+				local ninjaBin = resolveNinjaBinary(pathEnv) or (opts.commandRunner and "ninja" or nil)
+				if not ninjaBin then
+					io.stderr:write(string.format(
+						"Error: Detected Ninja build files in '%s', but 'ninja' was not found on PATH.\n",
+						path.getrelative(workDir, extBuildDir)
+					))
+					return false
+				end
+				local tgtArg = (requestedTarget and requestedTarget ~= "") and (" " .. requestedTarget) or ""
+				if forceRebuild then
+					extCmd = string.format("%s -C %s -t clean && %s -C %s%s", ninjaBin, quoteShell(extBuildDir), ninjaBin, quoteShell(extBuildDir), tgtArg)
+				else
+					extCmd = string.format("%s -C %s%s", ninjaBin, quoteShell(extBuildDir), tgtArg)
+				end
+			elseif extKind == "make_external" then
+				local makeBin = resolveMakeBinary(pathEnv) or (opts.commandRunner and "make" or nil)
+				if not makeBin then
+					io.stderr:write(string.format(
+						"Error: Detected Makefile in '%s', but 'make' was not found on PATH.\n",
+						path.getrelative(workDir, extBuildDir)
+					))
+					return false
+				end
+				local rebArg = forceRebuild and " -B" or ""
+				local jobs = (not opts.commandRunner and os.getnumcpus and os.getnumcpus() or 0)
+				local jobsArg = (jobs and jobs > 1) and string.format(" -j%d", jobs) or ""
+				local tgtArg = (requestedTarget and requestedTarget ~= "") and (" " .. requestedTarget) or ""
+				extCmd = string.format("%s%s%s -C %s%s", makeBin, jobsArg, rebArg, quoteShell(extBuildDir), tgtArg)
+			end
+
+			printf("Building with `%s`...", extCmd)
+			if opts.commandRunner then
+				if not opts.commandRunner(extCmd) then
+					return false
+				end
+			else
+				local okExt = os.execute(extCmd)
+				if not (okExt == true or okExt == 0) then
+					print("Error: native build failed.")
+					return false
+				end
+			end
+
+			if opts.alsoRun then
+				local exePath = locateExternalRunnableExecutable(workDir, extBuildDir, opts, blCfg, tomlState)
+				if not exePath or (not opts.commandRunner and not os.isfile(exePath)) then
+					print(string.format("Error: built executable '%s' not found.", tostring(exePath or requestedTarget or "app")))
+					return false
+				end
+				local runParts = { quoteShell(exePath) }
+				for _, ra in ipairs(runArgs) do
+					table.insert(runParts, quoteShell(ra))
+				end
+				local runCmd = table.concat(runParts, " ")
+				printf("Running %s...", path.getrelative(workDir, exePath))
+				if opts.commandRunner then
+					return opts.commandRunner(runCmd, exePath)
+				end
+				local okExe = os.execute(runCmd)
+				return (okExe == true or okExe == 0), exePath
+			end
+
+			return true, extBuildDir
+		end
+
+		if not hasProjectConfig then
 			local okImport, createdPath = init.importExistingBuild({
 				workDir     = workDir,
 				outputPath  = configPath or path.join(workDir, "cmake-bns.toml"),
@@ -1026,14 +1809,16 @@
 			configPath = createdPath
 		end
 
-		local pathEnv = os.getenv("PATH") or ""
-		local backend = init.resolveBackendName(opts.backend or _OPTIONS["backend"])
+		local backend = explicitBackend
+			or configuredBackend
+			or (detected and detected.backend)
+			or nil
 		if not backend then
-			if os.pathsearch("make", pathEnv) or os.pathsearch("gmake", pathEnv) then
+			if resolveMakeBinary(pathEnv) then
 				backend = "gmake"
-			elseif os.pathsearch("ninja", pathEnv) then
+			elseif resolveNinjaBinary(pathEnv) then
 				backend = "ninja"
-			elseif os.ishost("windows") and os.pathsearch("msbuild.exe", pathEnv) then
+			elseif os.ishost("windows") and resolveMsbuildBinary(pathEnv) then
 				backend = "vs2022"
 			else
 				backend = init.detectDefaultBackend()
@@ -1057,9 +1842,7 @@
 			return false
 		end
 
-		local requestedMode = (opts.mode or _OPTIONS["mode"] or ""):lower()
-		local requestedTarget = opts.target or _OPTIONS["target"]
-		local buildLocation = chosenWks.location or path.join(workDir, "build")
+		local buildLocation = chosenWks.location or (detected and detected.buildDir) or path.join(workDir, "build")
 
 		local targetPrj = nil
 		for prj in p.workspace.eachproject(chosenWks) do
@@ -1083,10 +1866,17 @@
 
 		local chosenCfg = nil
 		if targetPrj then
-			for cfg in p.project.eachconfig(targetPrj) do
-				if requestedMode == "" or (cfg.buildcfg and cfg.buildcfg:lower() == requestedMode) then
-					chosenCfg = cfg
-					break
+			if requestedMode == "" then
+				local defWksCfg = p.config and p.config.getdefault and p.config.getdefault(chosenWks) or nil
+				if defWksCfg then
+					chosenCfg = p.project.getconfig(targetPrj, defWksCfg.buildcfg, defWksCfg.platform)
+				end
+			else
+				for cfg in p.project.eachconfig(targetPrj) do
+					if cfg.buildcfg and cfg.buildcfg:lower() == requestedMode then
+						chosenCfg = cfg
+						break
+					end
 				end
 			end
 			if not chosenCfg then
@@ -1097,16 +1887,13 @@
 			end
 		end
 
-		local function quoteShell(s)
-			return '"' .. tostring(s):gsub('"', '\\"') .. '"'
-		end
-
 		local buildCmd = nil
 		if backend == "gmake" or backend == "gmakelegacy" then
-			local makeBin = os.pathsearch("make", pathEnv) and "make"
-				or (os.pathsearch("gmake", pathEnv) and "gmake")
-				or (os.pathsearch("mingw32-make", pathEnv) and "mingw32-make")
-				or "make"
+			local makeBin = resolveMakeBinary(pathEnv) or (opts.commandRunner and "make" or nil)
+			if not makeBin then
+				io.stderr:write("Error: GNU Make build selected, but 'make' was not found on PATH (install make, pass --direct, or pass --backend=ninja).\n")
+				return false
+			end
 			local cfgArg = chosenCfg and chosenCfg.shortname and (" config=" .. chosenCfg.shortname) or ""
 			local tgtArg = (requestedTarget and targetPrj) and (" " .. targetPrj.name) or ""
 			local rebArg = forceRebuild and " -B" or ""
@@ -1114,17 +1901,67 @@
 			local jobsArg = (jobs and jobs > 1) and string.format(" -j%d", jobs) or ""
 			buildCmd = string.format("%s%s%s -C %s%s%s", makeBin, jobsArg, rebArg, quoteShell(buildLocation), cfgArg, tgtArg)
 		elseif backend == "ninja" then
-			if forceRebuild and not opts.commandRunner then
-				os.execute(string.format("ninja -C %s -t clean >/dev/null 2>&1", quoteShell(buildLocation)))
+			local ninjaBin = resolveNinjaBinary(pathEnv) or (opts.commandRunner and "ninja" or nil)
+			if not ninjaBin then
+				io.stderr:write("Error: Ninja build selected, but 'ninja' was not found on PATH (install ninja, pass --direct, or pass --backend=gmake).\n")
+				return false
 			end
-			local tgtArg = (requestedTarget and targetPrj) and (" " .. targetPrj.name) or ""
-			buildCmd = string.format("ninja -C %s%s", quoteShell(buildLocation), tgtArg)
+			local ninjaTgt = ""
+			if requestedTarget and targetPrj and chosenCfg then
+				local prjKey = (p.modules and p.modules.ninja and p.modules.ninja.key and p.modules.ninja.key(chosenCfg))
+					or (chosenCfg.platform and (targetPrj.name .. "_" .. chosenCfg.buildcfg .. "_" .. chosenCfg.platform) or (targetPrj.name .. "_" .. chosenCfg.buildcfg))
+				ninjaTgt = " " .. prjKey
+			elseif chosenCfg and chosenCfg.buildcfg then
+				local wksKey = chosenCfg.platform
+					and (chosenCfg.buildcfg .. "_" .. chosenCfg.platform)
+					or chosenCfg.buildcfg
+				ninjaTgt = " " .. wksKey
+			end
+			if forceRebuild then
+				buildCmd = string.format("%s -C %s -t clean && %s -C %s%s", ninjaBin, quoteShell(buildLocation), ninjaBin, quoteShell(buildLocation), ninjaTgt)
+			else
+				buildCmd = string.format("%s -C %s%s", ninjaBin, quoteShell(buildLocation), ninjaTgt)
+			end
 		elseif backend:sub(1, 2) == "vs" then
-			local slnPath = path.join(buildLocation, chosenWks.name .. ".sln")
+			local msbuildBin = resolveMsbuildBinary(pathEnv) or (opts.commandRunner and "msbuild" or nil)
+			if not msbuildBin then
+				io.stderr:write("Error: Visual Studio build selected, but 'msbuild' was not found on PATH (run from a VS Developer Command Prompt, pass --direct, or pass --backend=ninja).\n")
+				return false
+			end
+			local slnExt = (backend == "vs2026") and ".slnx" or ".sln"
+			local slnPath = path.join(buildLocation, chosenWks.name .. slnExt)
 			local cfgProp = (chosenCfg and chosenCfg.buildcfg) and (" /p:Configuration=" .. chosenCfg.buildcfg) or ""
-			buildCmd = string.format("msbuild %s%s /m", quoteShell(slnPath), cfgProp)
+			local tgtProp = ""
+			if requestedTarget and targetPrj then
+				tgtProp = forceRebuild and (" /t:" .. targetPrj.name .. ":Rebuild") or (" /t:" .. targetPrj.name)
+			elseif forceRebuild then
+				tgtProp = " /t:Rebuild"
+			end
+			buildCmd = string.format("%s %s%s%s /m", msbuildBin, quoteShell(slnPath), tgtProp, cfgProp)
+		elseif backend == "xcode4" then
+			local xcodeBin = resolveXcodebuildBinary(pathEnv) or (opts.commandRunner and "xcodebuild" or nil)
+			if not xcodeBin then
+				io.stderr:write("Error: Xcode build selected, but 'xcodebuild' was not found on PATH (pass --direct, or pass --backend=ninja / --backend=gmake).\n")
+				return false
+			end
+			local xcwsPath = path.join(buildLocation, chosenWks.name .. ".xcworkspace")
+			local schemeName = (targetPrj and targetPrj.name) or chosenWks.name
+			local cfgArg = (chosenCfg and chosenCfg.buildcfg) and (" -configuration " .. chosenCfg.buildcfg) or ""
+			local actionVerbs = forceRebuild and "clean build" or "build"
+			buildCmd = string.format("%s -workspace %s -scheme %s%s %s", xcodeBin, quoteShell(xcwsPath), quoteShell(schemeName), cfgArg, actionVerbs)
+		elseif backend == "codelite" then
+			local codeliteBin = resolveCodeliteBinary(pathEnv) or (opts.commandRunner and "codelite-make" or nil)
+			if not codeliteBin then
+				io.stderr:write("Error: CodeLite build selected, but 'codelite-make' was not found on PATH (pass --direct, or pass --backend=ninja / --backend=gmake).\n")
+				return false
+			end
+			local clwsPath = path.join(buildLocation, chosenWks.name .. ".workspace")
+			local cfgName = (chosenCfg and chosenCfg.buildcfg) or "Debug"
+			local actFlag = forceRebuild and "--rebuild" or "--build"
+			local prjArg = (requestedTarget and targetPrj) and (" --project=" .. quoteShell(targetPrj.name)) or ""
+			buildCmd = string.format("%s --workspace=%s --config=%s%s %s", codeliteBin, quoteShell(clwsPath), quoteShell(cfgName), prjArg, actFlag)
 		else
-			p.error("`cmake-bns build` supports gmake, ninja, or vs* backends (got '%s').", backend)
+			p.error("`blmake build` supports gmake, ninja, cmake, vs*, xcode4, or codelite backends (got '%s').", backend)
 			return false
 		end
 
@@ -1172,7 +2009,7 @@
 	newaction {
 		trigger     = "build",
 		shortname   = "Configure & Compile Project",
-		description = "Auto-configure (if needed), generate native build files, and compile the project",
+		description = "Compile project using the active build system (auto-detects Ninja/Make/CMake/VS/Xcode, or direct)",
 
 		execute = function()
 			if not init.buildAndRunProject({ alsoRun = false }) then
@@ -1185,7 +2022,7 @@
 	newaction {
 		trigger     = "run",
 		shortname   = "Configure, Compile & Run Executable",
-		description = "Auto-configure (if needed), compile, and run the workspace's executable target",
+		description = "Compile using the active build system (if needed) and run the executable target",
 
 		execute = function()
 			if not init.buildAndRunProject({ alsoRun = true }) then

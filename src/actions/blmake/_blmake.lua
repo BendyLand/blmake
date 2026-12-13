@@ -40,19 +40,28 @@
 -- Locate the active project configuration file in `workDir` (or `--file=FILE`).
 ---
 	function bl.findProjectConfig(workDir)
-		workDir = path.getabsolute(workDir or os.getcwd())
+		local explicitWorkDir = (workDir ~= nil and workDir ~= "")
+		local cwd = path.getabsolute(os.getcwd())
+		workDir = path.getabsolute(workDir or cwd)
 		if _OPTIONS["file"] and _OPTIONS["file"] ~= "" then
-			local explicit = path.isabsolute(_OPTIONS["file"])
-				and _OPTIONS["file"]
-				or path.getabsolute(_OPTIONS["file"])
-			if os.isfile(explicit) then
+			if not explicitWorkDir or path.normalize(workDir) == path.normalize(cwd) then
+				local explicit = path.isabsolute(_OPTIONS["file"])
+					and _OPTIONS["file"]
+					or path.getabsolute(_OPTIONS["file"])
+				if os.isfile(explicit) then
+					return explicit
+				end
+				local relInWork = path.join(workDir, _OPTIONS["file"])
+				if os.isfile(relInWork) then
+					return relInWork
+				end
 				return explicit
+			elseif not path.isabsolute(_OPTIONS["file"]) then
+				local relInWork = path.join(workDir, _OPTIONS["file"])
+				if os.isfile(relInWork) then
+					return relInWork
+				end
 			end
-			local relInWork = path.join(workDir, _OPTIONS["file"])
-			if os.isfile(relInWork) then
-				return relInWork
-			end
-			return explicit
 		end
 
 		for _, cand in ipairs(bl.CONFIG_SEARCH_ORDER) do
@@ -251,14 +260,12 @@
 
 
 ---
--- Determine whether `cfg` (loaded from `blmake.lua`) can run through the fast
--- zero-clutter direct compiler (vs requiring a Premake backend like `gmake`/`ninja`).
+-- Determine whether `cfg` (loaded from `blmake.lua`) can and should run through
+-- the fast zero-clutter direct compiler (vs an active or requested build backend
+-- like `ninja`, `gmake`, `cmake`, `vs2022`, or `xcode4`).
 ---
 	function bl.shouldUseDirectCompiler(cfg, opts)
 		opts = opts or {}
-		if opts.backend or (_OPTIONS["backend"] and _OPTIONS["backend"] ~= "") then
-			return false
-		end
 		if not cfg then
 			return false
 		end
@@ -270,6 +277,37 @@
 				return false
 			end
 		end
+
+		-- Explicit `--direct` flag always selects zero-clutter direct compilation
+		if opts.direct or (_OPTIONS["direct"] ~= nil) then
+			return true
+		end
+
+		local reqBackend = opts.backend or _OPTIONS["backend"]
+		if reqBackend and reqBackend ~= "" then
+			return reqBackend:lower() == "direct"
+		end
+
+		if cfg.backend and cfg.backend ~= "" then
+			return cfg.backend:lower() == "direct"
+		end
+
+		-- If a generated build system (e.g. `build/build.ninja`, `build/Makefile`,
+		-- `build/CMakeCache.txt`, VS `.sln`, or Xcode `.xcodeproj`) already exists in
+		-- the workspace, defer to that build system instead of bypassing it!
+		local detected = opts.detectedBuildSystem
+		if detected == nil and p.init and p.init.detectActiveBuildSystem then
+			detected = p.init.detectActiveBuildSystem(cfg.workDir, {
+				configPath       = cfg.configPath,
+				blCfg            = cfg,
+				hasProjectConfig = true,
+				commandRunner    = opts.commandRunner,
+			})
+		end
+		if detected then
+			return false
+		end
+
 		return true
 	end
 
@@ -289,12 +327,21 @@
 				direct.cleanProject(cfg)
 				cleanedAny = true
 			end
-			local bdir = path.join(workDir, (cfg and cfg.buildDir ~= "" and cfg.buildDir) or "build")
+			local bdirName = (cfg and cfg.buildDir ~= "" and cfg.buildDir)
+				or (cfg and cfg.outDir ~= "" and cfg.outDir)
+				or "build"
+			local bdir = path.isabsolute(bdirName) and bdirName or path.join(workDir, bdirName)
 			if bdir ~= workDir and os.isdir(bdir) then
-				if os.isfile(path.join(bdir, "Makefile"))
+				if os.isfile(path.join(bdir, ".blmake-backend"))
+					or os.isfile(path.join(bdir, "Makefile"))
 					or os.isfile(path.join(bdir, "build.ninja"))
+					or os.isfile(path.join(bdir, "CMakeCache.txt"))
 					or os.isdir(path.join(bdir, "obj"))
 					or #(os.matchfiles(path.join(bdir, "*.sln"))) > 0
+					or #(os.matchfiles(path.join(bdir, "*.slnx"))) > 0
+					or #(os.matchfiles(path.join(bdir, "*.workspace"))) > 0
+					or #(os.matchdirs(path.join(bdir, "*.xcworkspace"))) > 0
+					or #(os.matchdirs(path.join(bdir, "*.xcodeproj"))) > 0
 					or #(os.matchfiles(path.join(bdir, "**"))) == 0
 				then
 					os.rmdir(bdir)
@@ -482,7 +529,7 @@
 	newaction {
 		trigger     = "rebuild",
 		shortname   = "Force Full Clean Recompile",
-		description = "Force a full clean recompile of the project (-B)",
+		description = "Force a full clean recompile using the active build system (-B)",
 
 		execute = function()
 			if not p.init.buildAndRunProject({ alsoRun = false, forceRebuild = true }) then

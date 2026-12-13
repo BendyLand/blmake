@@ -68,8 +68,8 @@ blmake [help] (-h, --help)         Show the help menu (default when invoked with
 blmake --version (-v)              Print blmake version
 
 # Build, Run & Incremental Cache
-blmake build                       Compile project (direct/incremental for blmake.lua, or --backend=...)
-blmake rebuild (-B)                Force a full clean recompile
+blmake build                       Compile project (auto-detects active Ninja/Make/CMake/VS/Xcode build, or direct)
+blmake rebuild (-B)                Force a full clean recompile using the active build system
 blmake run [-- args...]            Compile (if needed) and run executable, forwarding args
 blmake watch                       Enable content-hashed incremental builds (.blmake/)
 blmake watch clean                 Reset incremental build cache (.blmake/)
@@ -104,10 +104,10 @@ blmake codelite                    Generate CodeLite workspace & projects
 | Option | Description |
 | :--- | :--- |
 | `--file=FILE` | Use a specific `blmake.lua`, `.toml`, or Premake `.lua` configuration file. |
-| `--backend=ACTION` | Build or generate using a specific native backend (`gmake`, `ninja`, `vs2022`, `xcode4`). |
+| `--backend=ACTION` | Build or generate using a specific backend (`gmake`, `ninja`, `cmake`, `vs2022`, `xcode4`, `direct`). |
 | `--mode=MODE` | Select configuration mode (`debug`, `release`, `relwithdebinfo`, `minsizerel`). |
 | `--target=NAME` | Build or run a specific target in a multi-target project. |
-| `--direct` | Force zero-clutter direct compilation instead of invoking Make/Ninja. |
+| `--direct` | Force zero-clutter direct compilation even when generated Make/Ninja/CMake files exist. |
 | `-f`, `--force` | Overwrite an existing configuration file during `gen`, `init`, or `toml` export. |
 | `-B`, `--rebuild` | Force a clean full recompile during `build` or `run`. |
 | `--editor=CMD` | Override `$VISUAL` / `$EDITOR` for `blmake init` and `blmake edit --open-editor`. |

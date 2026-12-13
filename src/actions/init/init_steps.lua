@@ -440,7 +440,7 @@
 			end
 		else
 			checkAllowedKeys(wks, {
-				name = true, build_dir = true, modes = true, archs = true
+				name = true, build_dir = true, backend = true, modes = true, archs = true
 			}, "[workspace]", errors)
 		end
 
@@ -456,6 +456,8 @@
 		end
 
 		local buildDir = (type(wks.build_dir) == "string" and wks.build_dir ~= "") and wks.build_dir or "build"
+		local wksBackend = (type(wks.backend) == "string" and wks.backend:match("^%s*(.-)%s*$") ~= "")
+			and wks.backend:match("^%s*(.-)%s*$") or nil
 
 		local rawModes = checkStringList(wks.modes, "[workspace].modes", errors)
 		if #rawModes == 0 then
@@ -576,6 +578,7 @@
 			workspace = {
 				name     = resolvedWksName,
 				buildDir = buildDir,
+				backend  = wksBackend,
 				modes    = modes,
 				archs    = archs,
 			},
@@ -1205,7 +1208,7 @@
 			wks = {}
 		elseif type(wks) == "table" then
 			checkAllowedKeys(wks, {
-				name = true, build_dir = true, modes = true, archs = true, subprojects = true,
+				name = true, build_dir = true, backend = true, modes = true, archs = true, subprojects = true,
 			}, "[workspace]", errors)
 		end
 
@@ -1214,6 +1217,7 @@
 			workspace = type(wks) == "table" and {
 				name      = wks.name,
 				build_dir = wks.build_dir,
+				backend   = wks.backend,
 				modes     = wks.modes,
 				archs     = wks.archs,
 			} or nil,

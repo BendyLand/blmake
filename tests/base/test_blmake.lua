@@ -259,3 +259,229 @@ Build = {
 		_OPTIONS["help"] = prevHelp
 		p.action.set(prevAction)
 	end
+
+
+	function suite.smartBuild_detectsNinjaAndDoesNotGenerateMakefiles()
+		io.writefile(path.join(tmpRoot, "src/main.cpp"), "int main() { return 0; }\n")
+		local tomlPath = path.join(tmpRoot, "blmake.toml")
+		io.writefile(tomlPath, [=[
+[workspace]
+name = "NinjaSmart"
+build_dir = "build"
+modes = ["debug", "release"]
+archs = ["x86_64"]
+
+[[targets]]
+name = "app"
+type = "exe"
+lang = "c++20"
+sources = ["src/*.cpp"]
+]=])
+
+		-- 1. Generate Ninja build files (`blmake ninja`)
+		local okNinja, errNinja = p.init.runBackend("ninja", tomlPath)
+		test.istrue(okNinja)
+		test.isnil(errNinja)
+		test.istrue(os.isfile(path.join(tmpRoot, "build/build.ninja")))
+		test.isfalse(os.isfile(path.join(tmpRoot, "build/Makefile")))
+
+		-- 2. `blmake build` must auto-detect Ninja (never generating build/Makefile)
+		local capturedCmd = nil
+		local okBuild = p.init.buildAndRunProject({
+			workDir = tmpRoot,
+			commandRunner = function(cmd)
+				capturedCmd = cmd
+				return true
+			end,
+		})
+		test.istrue(okBuild)
+		test.isfalse(os.isfile(path.join(tmpRoot, "build/Makefile")))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("ninja -C", 1, true) ~= nil)
+		test.istrue(capturedCmd:find("Debug_x86_64", 1, true) ~= nil)
+
+		-- 3. `blmake build --mode=release --target=app` selects exact Ninja target+mode key
+		capturedCmd = nil
+		local okRel = p.init.buildAndRunProject({
+			workDir = tmpRoot,
+			mode    = "release",
+			target  = "app",
+			commandRunner = function(cmd)
+				capturedCmd = cmd
+				return true
+			end,
+		})
+		test.istrue(okRel)
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("app_Release_x86_64", 1, true) ~= nil)
+
+		-- 4. `blmake rebuild` cleans and rebuilds with Ninja
+		capturedCmd = nil
+		local okReb = p.init.buildAndRunProject({
+			workDir      = tmpRoot,
+			forceRebuild = true,
+			commandRunner = function(cmd)
+				capturedCmd = cmd
+				return true
+			end,
+		})
+		test.istrue(okReb)
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("-t clean && ", 1, true) ~= nil)
+		test.istrue(capturedCmd:find("Debug_x86_64", 1, true) ~= nil)
+	end
+
+
+	function suite.smartBuild_switchesCleanlyBetweenGmakeNinjaAndCompdb()
+		io.writefile(path.join(tmpRoot, "src/main.cpp"), "int main() { return 0; }\n")
+		local tomlPath = path.join(tmpRoot, "blmake.toml")
+		io.writefile(tomlPath, [=[
+[workspace]
+name = "SwitchSuite"
+build_dir = "build"
+modes = ["debug", "release"]
+archs = ["x86_64"]
+
+[[targets]]
+name = "app"
+type = "exe"
+lang = "c++20"
+sources = ["src/*.cpp"]
+]=])
+
+		-- Start with gmake -> Switch to ninja (both Makefile and build.ninja now exist in build/)
+		test.istrue(p.init.runBackend("gmake", tomlPath))
+		test.istrue(os.isfile(path.join(tmpRoot, "build/Makefile")))
+		test.istrue(p.init.runBackend("ninja", tomlPath))
+		test.istrue(os.isfile(path.join(tmpRoot, "build/build.ninja")))
+
+		-- Exporting compile_commands.json (`blmake compdb`) must NOT clobber active Ninja backend
+		test.istrue(p.init.runBackend("compilecommands", tomlPath))
+
+		local capturedCmd = nil
+		test.istrue(p.init.buildAndRunProject({
+			workDir = tmpRoot,
+			commandRunner = function(cmd) capturedCmd = cmd; return true end,
+		}))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("ninja -C", 1, true) ~= nil)
+
+		-- Also works if `.blmake-backend` marker was absent (pre-existing Ninja build files)
+		os.remove(path.join(tmpRoot, "build/.blmake-backend"))
+		os.remove(path.join(tmpRoot, "build/Makefile"))
+		capturedCmd = nil
+		test.istrue(p.init.buildAndRunProject({
+			workDir = tmpRoot,
+			commandRunner = function(cmd) capturedCmd = cmd; return true end,
+		}))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("ninja -C", 1, true) ~= nil)
+
+		-- Switching back to gmake (`blmake gmake`) switches `blmake build` back to Make
+		test.istrue(p.init.runBackend("gmake", tomlPath))
+		capturedCmd = nil
+		test.istrue(p.init.buildAndRunProject({
+			workDir = tmpRoot,
+			commandRunner = function(cmd) capturedCmd = cmd; return true end,
+		}))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find(" -C ", 1, true) ~= nil and capturedCmd:find("config=debug_x86_64", 1, true) ~= nil)
+	end
+
+
+	function suite.smartBuild_blmakeLuaDefersToGeneratedNinjaAndHonorsDirectFlag()
+		io.writefile(path.join(tmpRoot, "src/main.cpp"), "int main() { return 0; }\n")
+		local cfgFile = path.join(tmpRoot, "blmake.lua")
+		io.writefile(cfgFile, [=[
+Build = {
+    std = "c++20",
+    out_dir = "build",
+    output = "app",
+    files = { "src/main.cpp" },
+}
+]=])
+
+		-- Even if `build/` contains a binary from direct compilation, no build system is detected yet
+		io.writefile(path.join(tmpRoot, "build/app"), "binary")
+		local cfg = bl.schema.loadConfig(cfgFile)
+		test.istrue(bl.shouldUseDirectCompiler(cfg))
+
+		-- Once `blmake ninja` generates `build/build.ninja`, `blmake build` defers to Ninja
+		test.istrue(p.init.runBackend("ninja", cfgFile))
+		cfg = bl.schema.loadConfig(cfgFile)
+		test.isfalse(bl.shouldUseDirectCompiler(cfg))
+		test.istrue(bl.shouldUseDirectCompiler(cfg, { direct = true }))
+
+		local capturedCmd = nil
+		test.istrue(p.init.buildAndRunProject({
+			workDir = tmpRoot,
+			commandRunner = function(cmd) capturedCmd = cmd; return true end,
+		}))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("ninja -C", 1, true) ~= nil)
+
+		-- `blmake clean` removes generated `build/` so `blmake build` returns to direct mode
+		bl.cleanWorkspace(tmpRoot)
+		cfg = bl.schema.loadConfig(cfgFile)
+		test.istrue(bl.shouldUseDirectCompiler(cfg))
+	end
+
+
+	function suite.smartBuild_detectsExternalCmakeStandaloneNinjaVsAndXcode()
+		-- 1. Configured CMake + Ninja build directory (`CMakeCache.txt` + CMake `build.ninja`)
+		local cmakeDir = path.join(tmpRoot, "ext_cmake")
+		io.writefile(path.join(cmakeDir, "src/main.cpp"), "int main() { return 0; }\n")
+		io.writefile(path.join(cmakeDir, "CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(ExtCmake)\nadd_executable(app src/main.cpp)\n")
+		io.writefile(path.join(cmakeDir, "build/CMakeCache.txt"), "CMAKE_GENERATOR:INTERNAL=Ninja\n")
+		io.writefile(path.join(cmakeDir, "build/build.ninja"), "# CMAKE generated file: DO NOT EDIT!\n")
+
+		local capturedCmd = nil
+		test.istrue(p.init.buildAndRunProject({
+			workDir      = cmakeDir,
+			forceRebuild = true,
+			commandRunner = function(cmd) capturedCmd = cmd; return true end,
+		}))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("cmake --build", 1, true) ~= nil)
+		test.istrue(capturedCmd:find("--clean-first", 1, true) ~= nil)
+		-- CMake's build.ninja was preserved, never overwritten by Premake
+		test.istrue(io.readfile(path.join(cmakeDir, "build/build.ninja")):find("CMAKE generated file", 1, true) ~= nil)
+
+		-- 2. Standalone / Meson `build.ninja` (not Premake-generated, no CMakeCache.txt)
+		local mesonDir = path.join(tmpRoot, "ext_meson")
+		io.writefile(path.join(mesonDir, "build/build.ninja"), "# This is the build file for project \"meson_demo\"\n")
+		capturedCmd = nil
+		test.istrue(p.init.buildAndRunProject({
+			workDir = mesonDir,
+			commandRunner = function(cmd) capturedCmd = cmd; return true end,
+		}))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("ninja -C", 1, true) ~= nil)
+		test.isfalse(os.isfile(path.join(mesonDir, "build/Makefile")))
+
+		-- 3. Visual Studio (`vs2022`) & Xcode (`xcode4`) detection and `rebuild` flags
+		local ideDir = path.join(tmpRoot, "ide_proj")
+		io.writefile(path.join(ideDir, "src/main.cpp"), "int main() { return 0; }\n")
+		local ideToml = path.join(ideDir, "blmake.toml")
+		io.writefile(ideToml, [=[
+[workspace]
+name = "IdeSuite"
+build_dir = "build"
+modes = ["debug", "release"]
+archs = ["x86_64"]
+
+[[targets]]
+name = "app"
+type = "exe"
+lang = "c++20"
+sources = ["src/*.cpp"]
+]=])
+		test.istrue(p.init.runBackend("vs2022", ideToml))
+		capturedCmd = nil
+		test.istrue(p.init.buildAndRunProject({
+			workDir      = ideDir,
+			forceRebuild = true,
+			commandRunner = function(cmd) capturedCmd = cmd; return true end,
+		}))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("msbuild ", 1, true) ~= nil and capturedCmd:find("/t:Rebuild", 1, true) ~= nil)
+
+		test.istrue(p.init.runBackend("xcode4", ideToml))
+		capturedCmd = nil
+		test.istrue(p.init.buildAndRunProject({
+			workDir      = ideDir,
+			forceRebuild = true,
+			commandRunner = function(cmd) capturedCmd = cmd; return true end,
+		}))
+		test.istrue(capturedCmd ~= nil and capturedCmd:find("xcodebuild ", 1, true) ~= nil and capturedCmd:find("clean build", 1, true) ~= nil)
+	end

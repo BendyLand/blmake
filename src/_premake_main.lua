@@ -612,6 +612,12 @@
 
 	function m.postAction()
 		if p.action.isConfigurable() then
+			if p.init and p.init.recordGeneratedBackend then
+				local action = p.action.current()
+				if action then
+					p.init.recordGeneratedBackend(action.trigger)
+				end
+			end
 			local duration = math.floor((os.clock() - startTime) * 1000);
 			printf("Done (%dms).", duration)
 		end

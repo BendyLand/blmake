@@ -813,15 +813,15 @@
 
 
 ---
--- Load and evaluate a `blmake.lua` configuration file into a normalized `BlmakeConfig`.
+-- Evaluate a `blmake.lua` source string in `workDir` into a normalized `BlmakeConfig`.
 ---
-	function schema.loadConfig(filePath)
-		local absPath = path.getabsolute(filePath or "blmake.lua")
-		if not os.isfile(absPath) then
-			return nil, string.format("Configuration file '%s' not found.", tostring(filePath))
+	function schema.loadConfigFromString(source, workDir, virtualPath)
+		workDir = path.getabsolute(workDir or os.getcwd())
+		local absPath = virtualPath and path.getabsolute(virtualPath) or path.join(workDir, "blmake.lua")
+		if not source then
+			return nil, string.format("Failed to read '%s'.", absPath)
 		end
 
-		local workDir = path.getdirectory(absPath)
 		local env = {
 			assert   = assert,
 			error    = error,
@@ -849,11 +849,6 @@
 			HOST_ARCH = (os.hostarch and os.hostarch()) or "x86_64",
 		}
 		env._G = env
-
-		local source = io.readfile(absPath)
-		if not source then
-			return nil, string.format("Failed to read '%s'.", absPath)
-		end
 
 		local chunk, loadErr = load(source, "@" .. absPath, "t", env)
 		if not chunk then
@@ -902,6 +897,7 @@
 			name          = trim(tostring(meta.name or rootTbl.workspace or rootTbl.name or "")),
 			version       = trim(tostring(meta.version or rootTbl.version or "")),
 			author        = trim(tostring(meta.author or "")),
+			backend       = trim(tostring(rootTbl.backend or "")),
 			outDir        = stripTrailingSlashes(tostring(rootTbl.out_dir or "")),
 			buildDir      = stripTrailingSlashes(tostring(rootTbl.build_dir or "")),
 			modes         = {},
@@ -966,6 +962,32 @@
 		cfg.toolset = inferToolsetFromCompiler(rootTbl.compiler or cfg.targets[1].compiler)
 
 		return cfg, nil
+	end
+
+
+---
+-- Load and evaluate a `blmake.lua` configuration file into a normalized `BlmakeConfig`.
+---
+	function schema.loadConfig(filePath)
+		local absPath = path.getabsolute(filePath or "blmake.lua")
+		if not os.isfile(absPath) then
+			return nil, string.format("Configuration file '%s' not found.", tostring(filePath))
+		end
+		local source = io.readfile(absPath)
+		if not source then
+			return nil, string.format("Failed to read '%s'.", absPath)
+		end
+		return schema.loadConfigFromString(source, path.getdirectory(absPath), absPath)
+	end
+
+
+---
+-- Synthesize an in-memory `BlmakeConfig` from canonical wizard/TOML `state`.
+---
+	function schema.configFromState(state, workDir, virtualPath)
+		workDir = path.getabsolute(workDir or os.getcwd())
+		local rendered = schema.renderFromState(state, "full", { workDir = workDir })
+		return schema.loadConfigFromString(rendered, workDir, virtualPath or path.join(workDir, "blmake.lua"))
 	end
 
 
@@ -1150,6 +1172,7 @@
 				workspace = {
 					name     = cfg.name,
 					buildDir = buildDir,
+					backend  = (cfg.backend ~= "") and cfg.backend or nil,
 					modes    = modes,
 					archs    = archs,
 				},
